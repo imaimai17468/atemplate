@@ -46,5 +46,10 @@ export default defineConfig({
       files: ["**/*.reactive.tsx"],
       rules: { "react-hooks/rules-of-hooks": "off" },
     },
+    {
+      // 権限を確かめてから読む順番は意図したもの。Promise.all にまとめると確認の前に読み、形式検証の生成器も訳せない。
+      files: ["**/*.reactive.tsx", "**/*.authz.ts", "src/data/**/*.ts"],
+      rules: { "react-doctor/server-sequential-independent-await": "off" },
+    },
   ],
 });
