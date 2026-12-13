@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ParseArgsOptionsConfig } from 'node:util';
 
-import { alive, createFixture, instanceDoctor, launch, loadConfig, readLaunch, runId, stop, VERIFIERS } from '@atemplate/verify';
+import { alive, createFixture, instanceDoctor, launch, loadConfig, readLaunch, removeBuildCopies, runId, stop, VERIFIERS } from '@atemplate/verify';
 
 import { doctor, failed, formatReport } from './doctor.ts';
 import { runFormal } from './formal.ts';
@@ -310,6 +310,7 @@ export const COMMANDS: Record<string, Command> = {
         }
       } finally {
         if (launchedHere) stop(app);
+        removeBuildCopies();
       }
       if (values.json === true) console.log(JSON.stringify(data, null, 2));
       if (names.length > 1) console.log(`${ok ? 'ok  ' : 'FAIL'} atemplate verify: ${names.join(', ')}（証拠: ${out}）`);

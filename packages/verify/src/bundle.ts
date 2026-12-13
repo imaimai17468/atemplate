@@ -14,6 +14,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -187,9 +188,28 @@ export function buildWithSourceMaps(app: string, log: (line: string) => void): s
   return buildCopy(app, log, { sourceMaps: true });
 }
 
-/** アプリを一時ディレクトリに写して本番ビルドする。アプリのファイルは変えない。 */
-export function buildCopy(app: string, log: (line: string) => void, options: { readonly sourceMaps: boolean }): string {
+const buildRoots = new Set<string>();
+
+/** 本番ビルド用の一時ディレクトリを作り、removeBuildCopies で消す対象に加える。 */
+export function newBuildRoot(): string {
   const root = mkdtempSync(path.join(tmpdir(), 'atemplate-bundle-'));
+  buildRoots.add(root);
+  return root;
+}
+
+/**
+ * 本番ビルドの写しを消す。写しは node_modules を含み 1 つで 1GB を超えるので、検証の終わりに必ず消す。
+ * 消さずに調べたいときは ATEMPLATE_KEEP_BUILDS=1 を付ける。
+ */
+export function removeBuildCopies(env: NodeJS.ProcessEnv = process.env): void {
+  if (env['ATEMPLATE_KEEP_BUILDS'] === '1') return;
+  for (const root of buildRoots) rmSync(root, { recursive: true, force: true });
+  buildRoots.clear();
+}
+
+/** アプリを一時ディレクトリに写して本番ビルドする。アプリのファイルは変えない。写しは removeBuildCopies で消す。 */
+export function buildCopy(app: string, log: (line: string) => void, options: { readonly sourceMaps: boolean }): string {
+  const root = newBuildRoot();
   const copy = path.join(root, path.basename(app));
   // Turbopack は root の外へのリンクを追わないので node_modules も写す。リンクは書いたまま写す。
   cpSync(app, copy, {
