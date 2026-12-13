@@ -2,7 +2,7 @@
  * atemplate quick: 完了と言う前に、変えたファイルに関わる速い検査だけを回す（設計 5 章の 4 段目）。
  * フックはここにだけ使う。Claude Code の Stop と Cursor の stop から呼ぶ。
  *
- * 回すもの: 型検査、変えたファイルの lint、関わるテスト、コンパイラの --check、ルールの書き出しの古さ。
+ * 回すもの: 型検査（消えたルートを参照する Next.js の型は先に消す）、変えたファイルの lint、関わるテスト、コンパイラの --check、ルールの書き出しの古さ。
  * ブラウザを使う検証（atemplate verify）は遅いので回さない。完了の報告では atemplate verify の結果を別に貼る。
  */
 import { spawnSync } from 'node:child_process';
@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import { runCompilerCheck } from '@atemplate/verify';
 
+import { removedNote, typecheck } from './next-types.ts';
 import { writeRules } from './rules.ts';
 
 export interface Step {
@@ -50,7 +51,11 @@ export function codeFiles(files: readonly string[]): { readonly code: string[]; 
 export function quickSteps(app: string, files: readonly string[], docsBase: string): Step[] {
   const { code, written } = codeFiles(files);
   const steps: Step[] = [];
-  if (code.length > 0) steps.push(run(app, 'typecheck', bin(app, 'tsgo'), ['--noEmit']));
+  if (code.length > 0) {
+    const checked = typecheck(app);
+    const output = [checked.removed.length > 0 ? removedNote(checked.removed) : '', checked.ok ? '' : checked.output.split('\n').slice(-40).join('\n')];
+    steps.push({ name: 'typecheck', ok: checked.ok, output: output.filter((line) => line !== '').join('\n') });
+  }
   if (written.length > 0) {
     steps.push(run(app, 'lint', bin(app, 'vp'), ['lint', ...written]));
     steps.push(run(app, 'test', bin(app, 'vp'), ['test', 'related', ...written, '--run', '--passWithNoTests']));

@@ -8,7 +8,7 @@
     "prepare": "test -e .git && git config core.hooksPath atemplate/hooks || true",
     "dev": "node atemplate/vendor/reactive-state/src/cli/reactive.ts dev",
     "build": "upwind build",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "node atemplate/vendor/atemplate/cli/src/cli.ts typecheck",
     "test": "vp test run",
     "atemplate": "node atemplate/vendor/atemplate/cli/src/cli.ts",
     "lint": "vp lint",

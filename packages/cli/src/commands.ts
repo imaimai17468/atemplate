@@ -7,6 +7,7 @@ import { alive, createFixture, instanceDoctor, launch, loadConfig, readLaunch, r
 import { doctor, failed, formatReport } from './doctor.ts';
 import { runFormal } from './formal.ts';
 import { checkPrePush, ready } from './gate.ts';
+import { removedNote, typecheck } from './next-types.ts';
 import { quick, type Hook } from './quick.ts';
 import { writeRules } from './rules.ts';
 import { formatUpgrade, upgrade } from './upgrade.ts';
@@ -168,6 +169,22 @@ export const COMMANDS: Record<string, Command> = {
     run(values) {
       const result = checkPrePush(path.resolve(text(values, 'app', process.cwd())), readFileSync(0, 'utf8'));
       if (result.message !== '') console.error(result.message);
+      return result.ok ? 0 : 1;
+    },
+  },
+  typecheck: {
+    summary: '消えたルートを参照する Next.js の型を消してから tsgo --noEmit を実行する（pnpm typecheck）',
+    help: [
+      '使い方: atemplate typecheck [--app <dir>]',
+      '',
+      '.next/types と .next/dev/types の validator.ts が無いファイルを import していれば、そのフォルダを消す。',
+      'ルートを消したり動かしたりした後、古い型で型検査が失敗しないようにする。消した型は次のビルドと next dev が作り直す。',
+    ].join('\n'),
+    options: { app: { type: 'string' } },
+    run(values) {
+      const result = typecheck(path.resolve(text(values, 'app', process.cwd())));
+      if (result.removed.length > 0) console.error(`[atemplate] ${removedNote(result.removed)}`);
+      if (result.output !== '') console.log(result.output);
       return result.ok ? 0 : 1;
     },
   },

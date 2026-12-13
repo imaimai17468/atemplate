@@ -32,7 +32,7 @@ export default defineConfig({
   },
   run: {
     tasks: {
-      typecheck: { command: "tsgo --noEmit" },
+      typecheck: { command: "node atemplate/vendor/atemplate/cli/src/cli.ts typecheck" },
       build: {
         command: "upwind build",
         cache: {
