@@ -93,3 +93,30 @@ test('two-users の select は断り、matrix を案内する', () => {
   };
   assert.throws(() => parseConfig(json, FILE), /fill にする[\s\S]*matrix/);
 });
+
+const revokeScenario = (revoke: Record<string, unknown>, writers = ['alice', 'bob']): unknown => ({
+  users: { alice: { button: 'A' }, bob: { button: 'B' }, carol: { button: 'C' } },
+  twoUsers: [{ id: 'x', path: '/', writers, readers: ['carol'], write: { role: 'textbox', name: 'T', value: '{value}' }, revoke }],
+});
+const revokeBase = { user: 'bob', by: 'alice', path: '/members', steps: [{ role: 'button', name: 'bob を外す' }], restore: [{ role: 'button', name: 'bob を戻す' }] };
+
+test('revoke を読む。to の既定は denied、操作の既定は click', () => {
+  const config = parseConfig(revokeScenario(revokeBase), FILE);
+  assert.deepEqual(config.twoUsers[0]?.revoke, { ...revokeBase, to: 'denied', steps: [{ role: 'button', name: 'bob を外す', action: 'click' }], restore: [{ role: 'button', name: 'bob を戻す', action: 'click' }] });
+});
+
+test('revoke の不正な形を断る', () => {
+  const cases: Array<[unknown, RegExp]> = [
+    [revokeScenario({ ...revokeBase, restore: [] }), /restore に画面の操作/],
+    [revokeScenario({ ...revokeBase, by: 'bob' }), /別の人/],
+    [revokeScenario({ ...revokeBase, user: 'dave' }), /dave が users に無い/],
+    [revokeScenario({ ...revokeBase, to: 'none' }), /denied/],
+    [revokeScenario({ ...revokeBase, user: 'carol', to: 'reader' }), /reader のときは user を writers/],
+    [revokeScenario({ ...revokeBase }, ['bob']), /ほかに writers が 1 人以上/],
+    [revokeScenario({ ...revokeBase, steps: [{ role: 'button', name: 'x', action: 'press' }] }), /click \/ fill/],
+    [revokeScenario({ ...revokeBase, steps: [{ role: 'textbox', name: 'x', action: 'fill' }] }), /value/],
+  ];
+  for (const [json, message] of cases) {
+    assert.throws(() => parseConfig(json, FILE), (error: unknown) => error instanceof ConfigError && message.test(error.message), String(message));
+  }
+});

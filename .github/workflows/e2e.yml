@@ -29,6 +29,10 @@ jobs:
           grep -rl packages.microsoft.com /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo rm -f
           sudo apt-get update
       - run: node packages/verify/node_modules/playwright-core/cli.js install --with-deps chromium
+      # 取り消した後も書き込みが通るアプリと、開いたタブに値が届き続けるアプリで、two-users の revoke が落ちることを確かめる。
+      - run: node --test packages/verify/test/revoke.test.ts
+        env:
+          ATEMPLATE_REQUIRE_BROWSER: '1'
       - run: pnpm -s atemplate fixture "$APP"
       - run: pnpm -s atemplate launch --app "$APP" --port 3100 --fresh
       - run: pnpm -s atemplate verify doctor --app "$APP"

@@ -53,7 +53,7 @@ atemplate verify <検証> --app <アプリ> [--only <シナリオ id>] [--url <b
 
 | 検証 | 確認内容 | 手順 |
 | -- | -- | -- |
-| `two-users` | 2 人 × 2 タブで許された人にだけ更新が届く | [two-users](features/two-users.md) |
+| `two-users` | 2 人 × 2 タブで許された人にだけ更新が届く。`revoke` を書けば、開いたタブのまま権限を取り消した後に値が届かず書き込みも通らない | [two-users](features/two-users.md) |
 | `matrix` | 権限の期待表を全員について画面と再送で検証する | [matrix](features/matrix.md) |
 | `bundle` | ブラウザに配布する JS にサーバーのモジュールと秘密が無い | [bundle](features/bundle.md) |
 | `limits` | 上限ちょうどは通り 1 つ超えは決められたエラーコードで断られる | [limits](features/limits.md) |

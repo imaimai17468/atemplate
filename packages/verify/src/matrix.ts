@@ -10,9 +10,9 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
-import type { Browser, Page, Request } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 
-import { freshOperation } from './replay.ts';
+import { captureWrites, freshOperation, replayOutcome, type CapturedWrite } from './replay.ts';
 import { evidence, locate, nextChoice, openBrowser, openUser, perform, shows, waitShows, waitValue, type UserSession } from './browser.ts';
 import type { Level, MatrixComponent, VerifyConfig, WriteStep } from './config.ts';
 
@@ -33,37 +33,7 @@ export interface ComponentResult {
   readonly evidence: string;
 }
 
-interface CapturedWrite {
-  readonly url: string;
-  readonly headers: Record<string, string>;
-  readonly body: string;
-}
-
 const token = (): string => `ax${randomBytes(4).toString('hex')}`;
-
-const REPLAY_HEADERS = ['next-action', 'next-router-state-tree', 'content-type', 'accept'];
-
-/** 操作の間に出た Server Action のリクエストを記録する。 */
-async function captureWrites(page: Page, act: () => Promise<void>, settleMs: number): Promise<CapturedWrite[]> {
-  const requests: Request[] = [];
-  const listener = (request: Request): void => {
-    if (request.method() === 'POST' && request.headers()['next-action'] !== undefined) requests.push(request);
-  };
-  page.on('request', listener);
-  try {
-    await act();
-    await page.waitForTimeout(settleMs);
-  } finally {
-    page.off('request', listener);
-  }
-  return requests.map((request) => ({
-    url: request.url(),
-    headers: Object.fromEntries(
-      Object.entries(request.headers()).filter(([name]) => REPLAY_HEADERS.includes(name.toLowerCase())),
-    ),
-    body: request.postData() ?? '',
-  }));
-}
 
 async function visible(page: Page, component: MatrixComponent): Promise<boolean> {
   const targets = component.read.map((handle) => locate(page, handle).first());
@@ -174,10 +144,9 @@ async function checkComponent(
       for (const write of writes) {
         const body = observerToken === null ? write.body : write.body.replaceAll(observerToken, replayToken);
         const response = await user.context.request.post(write.url, { headers: write.headers, data: freshOperation(body) });
-        const text = await response.text();
-        if (/"ok":true/.test(text)) accepted = true;
-        const code = /"code":"([A-Z_]+)"/.exec(text)?.[1] ?? /"error":"([^"]{1,60})"/.exec(text)?.[1] ?? '理由不明';
-        notes.push(`再送 ${response.status()} ${/"ok":true/.test(text) ? '受け付けた' : `断られた(${code})`}`);
+        const outcome = replayOutcome(await response.text());
+        if (outcome.accepted) accepted = true;
+        notes.push(`再送 ${response.status()} ${outcome.accepted ? '受け付けた' : `断られた(${outcome.code})`}`);
       }
       const landed = observerToken !== null && (await waitShows(observerPage, replayToken, component.timeoutMs));
       if (accepted || landed) {
