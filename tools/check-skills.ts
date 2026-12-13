@@ -1,7 +1,9 @@
 /**
  * スキルの形を調べる。
  * - SKILL.md に frontmatter があり name がフォルダ名と同じで description がある
- * - 相対リンクと `../<skill>/...` の参照先がある
+ * - 相対リンクと `../<skill>/...` の参照先があり、スキルのフォルダ（skills/）の外を指さない。
+ *   プラグインや npx skills add ではスキルのフォルダだけが入るため、外を指す参照は解決しない
+ * - `<formal>/...` の参照先が formal/ にある（アプリでは atemplate/vendor/atemplate/formal/）
  * - pstack のスキル名と重ならない
  * - agents/openai.yaml が codex-policy の出力と同じ
  * - マニフェストの版がそろっている
@@ -37,22 +39,36 @@ function markdownFiles(dir: string): string[] {
   return out;
 }
 
-function checkLinks(file: string, problems: string[]): void {
-  const text = readFileSync(file, 'utf8').replace(/```[\s\S]*?```/g, '');
-  for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+/** 相対リンクと `../` の参照が実在し、スキルの中では skills/ の外を指さないかを調べる。 */
+export function linkProblems(file: string, text: string, root: string, skills: string | null): string[] {
+  const problems: string[] = [];
+  const body = text.replace(/```[\s\S]*?```/g, '');
+  const name = path.relative(root, file);
+  const outside = (target: string): boolean => skills !== null && path.relative(skills, target).startsWith('..');
+  for (const match of body.matchAll(/\]\(([^)\s]+)\)/g)) {
     const target = (match[1] ?? '').split('#')[0] ?? '';
     if (target === '' || /^[a-z]+:/.test(target)) continue;
-    if (!existsSync(path.resolve(path.dirname(file), target))) {
-      problems.push(`${path.relative(ROOT, file)}: リンク先が無い ${target}`);
-    }
+    const resolved = path.resolve(path.dirname(file), target);
+    if (outside(resolved)) problems.push(`${name}: スキルのフォルダの外を指すリンク ${target}`);
+    else if (!existsSync(resolved)) problems.push(`${name}: リンク先が無い ${target}`);
   }
-  for (const match of text.matchAll(/`(\.\.\/[A-Za-z0-9._/-]+)`/g)) {
+  if (skills === null) return problems;
+  const skillDir = path.join(skills, path.relative(skills, file).split(path.sep)[0] ?? '');
+  for (const match of body.matchAll(/`(\.\.\/[A-Za-z0-9._/-]+)`/g)) {
     const target = match[1] ?? '';
-    const skillDir = path.dirname(file).split(path.sep).slice(0, SKILLS.split(path.sep).length + 1).join(path.sep);
-    if (!existsSync(path.resolve(skillDir, target))) {
-      problems.push(`${path.relative(ROOT, file)}: 参照先が無い ${target}`);
-    }
+    const resolved = path.resolve(skillDir, target);
+    if (outside(resolved)) problems.push(`${name}: スキルのフォルダの外を指す参照 ${target}`);
+    else if (!existsSync(resolved)) problems.push(`${name}: 参照先が無い ${target}`);
   }
+  for (const match of body.matchAll(/`<formal>\/([A-Za-z0-9._/-]*)`/g)) {
+    const target = match[1] ?? '';
+    if (!existsSync(path.join(root, 'formal', target))) problems.push(`${name}: formal/ に無い <formal>/${target}`);
+  }
+  return problems;
+}
+
+function checkLinks(file: string, problems: string[], skills: string | null): void {
+  problems.push(...linkProblems(file, readFileSync(file, 'utf8'), ROOT, skills));
 }
 
 function main(): number {
@@ -72,9 +88,9 @@ function main(): number {
       if ((fields.description ?? '').length < 20) problems.push(`skills/${name}/SKILL.md: description が短い`);
     }
     if (PSTACK_SKILLS.has(name)) problems.push(`skills/${name}: pstack のスキルと同じ名前`);
-    for (const file of markdownFiles(dir)) checkLinks(file, problems);
+    for (const file of markdownFiles(dir)) checkLinks(file, problems, SKILLS);
   }
-  for (const file of markdownFiles(path.join(ROOT, 'docs')).concat(path.join(ROOT, 'README.md'))) checkLinks(file, problems);
+  for (const file of markdownFiles(path.join(ROOT, 'docs')).concat(path.join(ROOT, 'README.md'))) checkLinks(file, problems, null);
 
   for (const [file, body] of expectedPolicies()) {
     const current = existsSync(file) ? readFileSync(file, 'utf8') : null;
@@ -95,4 +111,4 @@ function main(): number {
   return problems.length === 0 ? 0 : 1;
 }
 
-process.exitCode = main();
+if (import.meta.main) process.exitCode = main();

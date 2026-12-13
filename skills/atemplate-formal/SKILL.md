@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # atemplate formal
 
-検査のコードはリポジトリの最上位の `formal/` にあります。このファイルからは `../../formal/` です。検査はすべて `../../formal/run.ts` から実行します。コマンドはリポジトリのルートで実行します。
+検査のコードのフォルダを `<formal>` と書きます。create-atemplate で作ったアプリでは `atemplate/vendor/atemplate/formal/`（`pnpm install` が配置します）、atemplate のリポジトリでは最上位の `formal/` です。検査はすべて `<formal>/run.ts` から実行します。`<formal>/test/` と、下の「実行方法」の `formal/` で始まるコマンドは、atemplate のリポジトリのルートで使います。
 
 pstack の create-formal-verification-skill と maintain-formal-verification-skill に沿って作りました。考え方はそちらに従います。ここには何をどう検証するかだけを書きます。
 
@@ -14,10 +14,10 @@ pstack の create-formal-verification-skill と maintain-formal-verification-ski
 
 | 約束 | 検査 | 性質 |
 | -- | -- | -- |
-| 同時に書いても最後は全タブがサーバーと同じ値になる | `../../formal/models/OptimisticConvergence.tla` | `Converged` `NothingLeftPending` |
-| 外された人には以降データが届かず書き込みも通らない | `../../formal/models/Revocation.tla` | `NoDataAfterRemoval` `NoWriteAfterRemoval` |
-| ROW_CHANGED の 3 回の再試行で二重に反映されず黙って失われない | `../../formal/models/RowChangedRetry.tla` | `NoDoubleApply` `NoSilentLoss` `NoLostUpdate` |
-| 新旧のバージョンの部品が 1 つのリクエストに混ざらない | `../../formal/models/DeployRollback.tla` | `OneDeploymentPerRequest` |
+| 同時に書いても最後は全タブがサーバーと同じ値になる | `<formal>/models/OptimisticConvergence.tla` | `Converged` `NothingLeftPending` |
+| 外された人には以降データが届かず書き込みも通らない | `<formal>/models/Revocation.tla` | `NoDataAfterRemoval` `NoWriteAfterRemoval` |
+| ROW_CHANGED の 3 回の再試行で二重に反映されず黙って失われない | `<formal>/models/RowChangedRetry.tla` | `NoDoubleApply` `NoSilentLoss` `NoLostUpdate` |
+| 新旧のバージョンの部品が 1 つのリクエストに混ざらない | `<formal>/models/DeployRollback.tla` | `OneDeploymentPerRequest` |
 | サーバーの値に依存する式がブラウザ側に残らない | 本物のコンパイラを fast-check で検証する | `CompilerNoServerValues` |
 | 外されたメンバーは書けない (アプリごと) | 生成したモデル `AppPermissions` | `WritesFollowRule` `RemovedMemberCannotWrite` `OwnerOnlyWrites` `DomainMatchesTable` |
 
@@ -62,7 +62,7 @@ node formal/run.ts --list                     # 一覧と期待
 - `tla2tools.jar` v1.7.4: sha256 `936a2620…0e88` を確認します。一致しなければ停止します。
 - reactive-state 68a038d: アプリ用のモデルとコンパイラの検査に使います。固定したコミットを取得して `npx -y pnpm@12.16.1 install --frozen-lockfile` を実行します。手元の checkout は `--reactive-state <dir>` か `ATEMPLATE_REACTIVE_STATE` で渡せます。
 
-既定の `node formal/run.ts` は create-atemplate のテンプレート (`template/src`) と reactive-state の fixture の両方をアプリ用のモデルで検証します。テンプレートの期待は `../../formal/app/template.expect.json` です。
+既定の `node formal/run.ts` は create-atemplate のテンプレート (`template/src`) と reactive-state の fixture の両方をアプリ用のモデルで検証します。テンプレートの期待は `<formal>/app/template.expect.json` です。
 
 アプリを検証するときはアプリの `src` と期待の表を渡します。
 
@@ -113,13 +113,13 @@ pnpm atemplate verify formal
 - コードで 1 つの不可分な手順はモデルでも 1 つの action にします。手順が増えたら action を分けます。
 - 性質を変えるのは約束そのものが意図して変わったときだけです。変更の根拠 (コミットか文書かテスト) を書きます。
 - 新しい性質には壊した変種の cfg を必ず追加します。`npm test` がこれを確認します。違反を期待する cfg にはその性質だけを `INVARIANT` に書きます。
-- 生成器は訳せない形に出会うとファイルと行を添えて停止します。推測では訳しません。訳せる形を増やすときは `../../formal/src/app-model/translate.ts` に追加します。`../../formal/test/app-model.test.ts` に訳す例と拒否する例を追加します。下の「訳せる TypeScript」も修正します。アプリのソースを読むのは `../../formal/src/app-model/extract.ts` だけです。別の読み方はそこに追加します。
-- fixture やテンプレートや reactive-state の文が変わると壊し方が適用できず `違う` になります。壊し方を今のコードに合わせます。壊し方は `../../formal/src/app-model/fixture-variants.ts` と `../../formal/src/app-model/template-variants.ts` と `../../formal/src/compiler/property.ts` の `brokenCompilerCopy` にあります。テンプレートの壊し方が適用できることは `npm test` も確認します。
+- 生成器は訳せない形に出会うとファイルと行を添えて停止します。推測では訳しません。訳せる形を増やすときは `<formal>/src/app-model/translate.ts` に追加します。`<formal>/test/app-model.test.ts` に訳す例と拒否する例を追加します。下の「訳せる TypeScript」も修正します。アプリのソースを読むのは `<formal>/src/app-model/extract.ts` だけです。別の読み方はそこに追加します。
+- fixture やテンプレートや reactive-state の文が変わると壊し方が適用できず `違う` になります。壊し方を今のコードに合わせます。壊し方は `<formal>/src/app-model/fixture-variants.ts` と `<formal>/src/app-model/template-variants.ts` と `<formal>/src/compiler/property.ts` の `brokenCompilerCopy` にあります。テンプレートの壊し方が適用できることは `npm test` も確認します。
 - 修正した後で壊した変種が今も破れることを確認します。通るだけの検査は何も証明しません。
 
 ## アプリ用のモデル
 
-`../../formal/src/app-model/generate.ts` はアプリの次のものを読みます。アプリのソースを読むのは `../../formal/src/app-model/extract.ts` だけです。
+`<formal>/src/app-model/generate.ts` はアプリの次のものを読みます。アプリのソースを読むのは `<formal>/src/app-model/extract.ts` だけです。
 
 - `db.ts` の `database()`: 表とフィールドの型と seed の行です。seed がモデルの最初の状態になります。
 - `*.reactive.tsx`: 最初の `useReactiveState` かフックの呼び出しの前までをサーバー部として訳します。setter を使う `useReactiveState(ref.field)` を書き込みとして数えます。`FieldRef` の引数を setter 付きで束ねるカスタムフック (例: `useEstimate`) の呼び出しも書き込みとして数えます。
@@ -162,9 +162,9 @@ async の関数とサーバー部で訳す文:
 
 期待 (`expect.json`) はアプリごとに書きます。書き方は 2 つです。
 
-ヘルパーの期待は表ごとに書き込みに必要なはずの権限ヘルパーを名前で指します。fixture の例は `../../formal/app/next-project-todo.expect.json` です。
+ヘルパーの期待は表ごとに書き込みに必要なはずの権限ヘルパーを名前で指します。fixture の例は `<formal>/app/next-project-todo.expect.json` です。
 
-役割の表の期待は持ち主 (`owner`) と書けるメンバー (`editor`) と読むだけのメンバー (`reader`) とそれ以外 (`none`) ができることを書きます。create-atemplate のテンプレートの例は `../../formal/app/template.expect.json` です。
+役割の表の期待は持ち主 (`owner`) と書けるメンバー (`editor`) と読むだけのメンバー (`reader`) とそれ以外 (`none`) ができることを書きます。create-atemplate のテンプレートの例は `<formal>/app/template.expect.json` です。
 
 | 項目 | 意味 |
 | -- | -- |
@@ -362,6 +362,6 @@ AppPermissions (このリポジトリの `template/src`):
 1. 被覆の記録のファイルの差分を読みます。
 2. モデルを修正します。
 3. `node formal/run.ts` が期待どおりになることを確認します。
-4. ここと `../../formal/src/reactive-state.ts` の `REACTIVE_STATE.commit` を進めます。
+4. ここと `<formal>/src/reactive-state.ts` の `REACTIVE_STATE.commit` を進めます。
 
 検証できなかった検査があるうちは同期コミットを進めません。積み重なったずれをまとめて修正するときは pstack の `/maintain-formal-verification-skill` を使います。
