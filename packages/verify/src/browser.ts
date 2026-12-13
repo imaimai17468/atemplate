@@ -32,6 +32,36 @@ export interface UserSession {
 
 const TEXT_TYPES = /json|text|javascript|x-component|octet-stream/;
 
+/**
+ * サインインのボタンを押してから応答を待つまでの上限。応答は負荷の高い環境でも 0.1 秒かからない（2026-12-13 の測定）。
+ * 60 秒を超えたのはボタンを押す操作が終わらなかったときで、延ばしても通らないので延ばさない。
+ */
+export const SIGN_IN_TIMEOUT = 60_000;
+
+/**
+ * 操作（act）と、その結果の待ち（wait）を同時に待つ。片方が失敗したら、もう片方を待たずに失敗にする。
+ * 待ちを先に作って操作だけを await すると、操作が終わらない間に待ちが時間切れになったとき、
+ * 誰も受け取らない拒否としてプロセスごと落ち、後片付け（元の値に戻す）も理由の報告もされなかった。
+ */
+export async function together<R>(wait: Promise<R>, act: Promise<unknown>): Promise<R> {
+  const [result] = await Promise.all([wait, act]);
+  return result;
+}
+
+/** 1 回失敗したら reset してからもう 1 度だけ試す。2 回とも失敗したら両方の理由を付けて失敗にする。 */
+export async function retryOnce<R>(attempt: () => Promise<R>, reset: () => Promise<void>, what: string): Promise<R> {
+  try {
+    return await attempt();
+  } catch (first) {
+    try {
+      await reset();
+      return await attempt();
+    } catch (second) {
+      throw new Error(`${what}が 2 回とも終わらなかった。\n1 回目: ${String(first)}\n2 回目: ${String(second)}`);
+    }
+  }
+}
+
 /** 人のコンテキストを作り、そのコンテキストが受け取った応答の本文をすべて記録する。 */
 export async function openUser(browser: Browser, baseURL: string, name: string, auth: UserAuth): Promise<UserSession> {
   const context = await browser.newContext(
@@ -49,9 +79,19 @@ export async function openUser(browser: Browser, baseURL: string, name: string, 
   if (auth.kind === 'button') {
     const page = await context.newPage();
     await page.goto(auth.path, { waitUntil: 'networkidle', timeout: 180_000 });
-    const signedIn = page.waitForResponse((response) => response.request().method() === 'POST', { timeout: 60_000 });
-    await page.getByRole('button', { name: auth.button }).click();
-    const response = await signedIn;
+    const button = page.getByRole('button', { name: auth.button });
+    const response = await retryOnce(
+      () =>
+        together(
+          // 押す操作の方を先に時間切れにする。押せない理由（要素を覆うもの、外れた要素など）は押す操作の失敗にだけ載るため。
+          page.waitForResponse((each) => each.request().method() === 'POST', { timeout: SIGN_IN_TIMEOUT + 5_000 }),
+          button.click({ timeout: SIGN_IN_TIMEOUT }),
+        ),
+      async () => {
+        await page.reload({ waitUntil: 'networkidle', timeout: 180_000 });
+      },
+      `${name} のサインイン（${auth.path} の「${auth.button}」）`,
+    );
     await page.waitForLoadState('networkidle');
     const cookies = await context.cookies();
     if (cookies.length === 0) {

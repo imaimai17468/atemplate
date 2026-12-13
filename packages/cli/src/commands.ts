@@ -118,6 +118,7 @@ export const COMMANDS: Record<string, Command> = {
     help: [
       '使い方: atemplate ready [--app <dir>] [--full] [--port <port>]',
       '',
+      '最初に、ビルドと reactive dev が書く生成物（.reactive/、生成ルート、AGENTS.md の Next.js の段）を書く。',
       'pnpm check、pnpm build、atemplate verify、atemplate verify formal を順に実行する。',
       'すべて通り、実行の前後で作業ツリーが変わっていなければ .atemplate/passed/<tree>.json に記録する。',
       'pre-push フック（atemplate prepush）は、push するコミットの内容にこの記録があるかを照合する。',
