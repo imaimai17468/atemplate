@@ -166,12 +166,14 @@ async の関数とサーバー部で訳す文:
 
 役割の表の期待は持ち主 (`owner`) と書けるメンバー (`editor`) と読むだけのメンバー (`reader`) とそれ以外 (`none`) ができることを書きます。create-atemplate のテンプレートの例は `<formal>/app/template.expect.json` です。
 
+メンバーの役割を真偽値で持つときは `scope.member.flag` を書き、役割は上の 4 つにします。役割の名前を文字列のフィールド (例: `admin` `editor` `viewer`) で持つときは `scope.member.role` にそのフィールドを書き、`roles` には `owner` と `none` とフィールドの値になる役割をすべて書きます。モデルはメンバーの役割がその値のどれにでも変わる状態を調べます。
+
 | 項目 | 意味 |
 | -- | -- |
 | `database` | `db.ts` (src からのパス) |
 | `outsider` | どの表にも出てこない利用者の名前。テンプレートでは `.atemplate/verify.json` に合わせて carol |
 | `scope.owner` | 範囲の持ち主を持つ表とフィールド |
-| `scope.member` | メンバーの表と利用者のフィールドと範囲のフィールド。役割の表では `flag` (真なら editor) も書く |
+| `scope.member` | メンバーの表と利用者のフィールドと範囲のフィールド。役割の表では `flag` (真なら editor) か `role` (役割の名前を持つフィールド) のどちらかも書く |
 | `scope.of` | 行がどの範囲に属するかを示すフィールド (表ごと) |
 | `permissions` | ヘルパーの期待: ヘルパーを探すモジュール (src からのパス) |
 | `writes` | ヘルパーの期待: 表ごとのヘルパーと引数に渡す行のフィールド。役割の表: 表ごとに必要な行い (例: `edit`) |

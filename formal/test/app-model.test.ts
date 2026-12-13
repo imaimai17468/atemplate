@@ -361,3 +361,45 @@ test('雛形: 期待の roles は oracle のテストの TABLE と同じ', () =>
   assert.ok(table !== null, 'authz.oracle.test.ts に TABLE が無い');
   assert.deepEqual(table, TEMPLATE_EXPECT.roles);
 });
+
+/** 役割を文字列のフィールドで持つ FVSA のアプリ。manager はメンバーを管理でき、持ち主だけがメモを変える。 */
+const ROLE_FILES = {
+  'data/db.ts': FVSA_DB.replace('canEdit: boolean()', 'role: text()').replace("canEdit: true", "role: 'writer'"),
+  'data/access.ts': FVSA_ACCESS.replace('{ canEdit: member.canEdit }', '{ role: member.role }'),
+  'domain/rules.ts': FVSA_DOMAIN.replace('return member.canEdit ? "write" : "read";', 'return member.role === "viewer" ? "read" : "write";'),
+};
+
+const ROLE_EXPECT: AppExpectation = {
+  ...FVSA_EXPECT,
+  scope: { ...FVSA_EXPECT.scope, member: { table: 'members', user: 'userId', scope: 'teamId', role: 'role' } },
+  roles: {
+    owner: { read: true, edit: true, manage: true },
+    writer: { read: true, edit: true, manage: false },
+    viewer: { read: true, edit: false, manage: false },
+    none: { read: false, edit: false, manage: false },
+  },
+};
+
+test('FVSA: 役割を文字列のフィールド (role) で持つアプリのモデルを作る', () => {
+  const model = generateAppModel({ srcDir: fvsaApp(ROLE_FILES), expectation: ROLE_EXPECT });
+  assert.match(model.tla, /ELSE MemberRow\(u, s\)\.role/);
+  assert.match(model.tla, /SetRole_members_role ==\n {2}\\E i \\in DOMAIN t_members, r \\in \{"viewer", "writer"\}/);
+  assert.match(model.tla, /OwnerOnly == \{"manage"\}/);
+  assert.doesNotMatch(model.tla, /Flip_members/);
+});
+
+test('FVSA: role の期待の誤りを止める', () => {
+  const cases: Array<[AppExpectation, RegExp]> = [
+    [{ ...ROLE_EXPECT, scope: { ...ROLE_EXPECT.scope, member: { ...ROLE_EXPECT.scope.member, flag: 'canEdit' } } }, /flag .* か role .* のどちらか/],
+    [{ ...ROLE_EXPECT, scope: { ...ROLE_EXPECT.scope, member: { table: 'members', user: 'userId', scope: 'teamId' } } }, /のどちらか/],
+    [{ ...ROLE_EXPECT, roles: { owner: ROLE_EXPECT.roles?.owner ?? {}, writer: ROLE_EXPECT.roles?.writer ?? {}, viewer: ROLE_EXPECT.roles?.viewer ?? {} } }, /owner と none と/],
+  ];
+  for (const [expectation, message] of cases) {
+    assert.throws(() => generateAppModel({ srcDir: fvsaApp(ROLE_FILES), expectation }), (error: unknown) => error instanceof UnsupportedError && message.test(error.message), String(message));
+  }
+  const { writer: _writer, ...withoutWriter } = ROLE_EXPECT.roles ?? {};
+  assert.throws(
+    () => generateAppModel({ srcDir: fvsaApp(ROLE_FILES), expectation: { ...ROLE_EXPECT, roles: { ...withoutWriter, editor: withoutWriter.viewer ?? {} } } }),
+    /seed の members\.a-ben の role \(writer\) が roles に無い/,
+  );
+});

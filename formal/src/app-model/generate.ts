@@ -29,8 +29,9 @@ import ts from 'typescript';
 import { type Component, type Database, FunctionIndex, type Operation, parse, reactiveComponents, readComponent, readDatabase, readOperations, sourceFiles } from './extract.ts';
 import { asBool, newContext, type Scope, tableVar, tlaString, translateExpression, translateFunction, translateStatements, type Type, UnsupportedError, USER, VALUE } from './translate.ts';
 
+/** flag で役割を決めるときの役割。role で決めるときは owner と none とフィールドの値が役割になる。 */
 export const ROLES = ['owner', 'editor', 'reader', 'none'] as const;
-export type Role = (typeof ROLES)[number];
+export type Role = string;
 
 export interface HelperRule {
   readonly helper: string;
@@ -46,8 +47,11 @@ export interface AppExpectation {
   readonly outsider?: string;
   readonly scope: {
     readonly owner: { readonly table: string; readonly user: string };
-    /** flag は役割の表の期待で使う。真なら editor で偽なら reader。 */
-    readonly member: { readonly table: string; readonly user: string; readonly scope: string; readonly flag?: string };
+    /**
+     * 役割の表の期待では flag か role のどちらかを書く。
+     * flag は真偽値のフィールドで、真なら editor、偽なら reader。role は文字列のフィールドで、値がそのまま役割の名前になる。
+     */
+    readonly member: { readonly table: string; readonly user: string; readonly scope: string; readonly flag?: string; readonly role?: string };
     /** 表ごとに行がどの範囲 (owner の表の id) に属するかを示すフィールド。 */
     readonly of: Readonly<Record<string, string>>;
   };
@@ -156,23 +160,43 @@ interface WriteAction {
   readonly scope: string | null;
 }
 
-function checkRoles(expectation: AppExpectation): { roles: Readonly<Record<Role, Readonly<Record<string, boolean>>>>; actions: string[]; flag: string } {
+type MemberRole = { readonly kind: 'flag'; readonly field: string } | { readonly kind: 'role'; readonly field: string; readonly names: readonly string[] };
+
+function checkRoles(expectation: AppExpectation): {
+  roles: Readonly<Record<Role, Readonly<Record<string, boolean>>>>;
+  names: readonly string[];
+  actions: string[];
+  member: MemberRole;
+} {
   const roles = expectation.roles;
   if (roles === undefined) throw new UnsupportedError('roles が無い');
+  const { flag, role } = expectation.scope.member;
+  if ((flag === undefined) === (role === undefined)) {
+    throw new UnsupportedError('roles を使うときは scope.member に flag (書けるメンバーかを示す真偽値のフィールド) か role (役割の名前を持つ文字列のフィールド) のどちらかを書く');
+  }
   const names = Object.keys(roles).sort();
-  if (names.join(',') !== [...ROLES].sort().join(',')) throw new UnsupportedError(`roles の役割は ${ROLES.join(' ')} の 4 つにする (今は ${names.join(' ')})`);
-  const actions = Object.keys(roles.owner).sort();
-  for (const role of ROLES) {
-    const row = roles[role];
-    if (Object.keys(row).sort().join(',') !== actions.join(',')) throw new UnsupportedError(`roles.${role} の行いが roles.owner と違う`);
+  let member: MemberRole;
+  if (flag !== undefined) {
+    if (names.join(',') !== [...ROLES].sort().join(',')) throw new UnsupportedError(`flag のときの roles の役割は ${ROLES.join(' ')} の 4 つにする (今は ${names.join(' ')})`);
+    member = { kind: 'flag', field: flag };
+  } else {
+    const memberRoles = names.filter((name) => name !== 'owner' && name !== 'none');
+    if (!names.includes('owner') || !names.includes('none') || memberRoles.length === 0) {
+      throw new UnsupportedError(`role のときの roles は owner と none と、${role} の値になる役割を 1 つ以上にする (今は ${names.join(' ')})`);
+    }
+    member = { kind: 'role', field: role as string, names: memberRoles };
+  }
+  const actions = Object.keys(roles.owner ?? {}).sort();
+  for (const name of names) {
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(name)) throw new UnsupportedError(`役割の名前 ${name} は英数字にする`);
+    const row = roles[name] ?? {};
+    if (Object.keys(row).sort().join(',') !== actions.join(',')) throw new UnsupportedError(`roles.${name} の行いが roles.owner と違う`);
     for (const [action, allowed] of Object.entries(row)) {
-      if (typeof allowed !== 'boolean') throw new UnsupportedError(`roles.${role}.${action} は true か false にする`);
+      if (typeof allowed !== 'boolean') throw new UnsupportedError(`roles.${name}.${action} は true か false にする`);
       if (!/^[A-Za-z][A-Za-z0-9]*$/.test(action)) throw new UnsupportedError(`行いの名前 ${action} は英数字にする`);
     }
   }
-  const flag = expectation.scope.member.flag;
-  if (flag === undefined) throw new UnsupportedError('roles を使うときは scope.member.flag (書けるメンバーかを示す真偽値のフィールド) が要る');
-  return { roles, actions, flag };
+  return { roles, names, actions, member };
 }
 
 export function generateAppModel(input: GenerateInput): GeneratedModel {
@@ -296,7 +320,15 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
   }
 
   context.readTables.add(member.table);
-  if (roleMode !== null) context.readBooleans.add(`${member.table}.${roleMode.flag}`);
+  if (roleMode?.member.kind === 'flag') context.readBooleans.add(`${member.table}.${roleMode.member.field}`);
+  if (roleMode?.member.kind === 'role') {
+    const { field, names } = roleMode.member;
+    for (const [id, row] of database.seed.get(member.table) ?? new Map()) {
+      if (!names.includes(String(row[field]))) {
+        throw new UnsupportedError(`seed の ${member.table}.${id} の ${field} (${String(row[field])}) が roles に無い。roles には ${names.join(' ')} がある`);
+      }
+    }
+  }
   context.userFields.add(`${owner.table}.${owner.user}`);
   context.userFields.add(`${member.table}.${member.user}`);
 
@@ -304,18 +336,19 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
   const owners = tableVar(owner.table);
   const roleDefinitions: string[] = [];
   if (roleMode !== null) {
-    const { roles, actions, flag } = roleMode;
+    const { roles, names, actions } = roleMode;
+    const allowed = (role: string, action: string): boolean => roles[role]?.[action] === true;
     roleDefinitions.push(
       `\\* 役割の表 (expect.json の roles)`,
-      `Roles == [${ROLES.map((role) => `${role} |-> [${actions.map((action) => `${action} |-> ${roles[role][action] ? 'TRUE' : 'FALSE'}`).join(', ')}]`).join(',\n          ')}]`,
+      `Roles == [${names.map((role) => `${role} |-> [${actions.map((action) => `${action} |-> ${allowed(role, action) ? 'TRUE' : 'FALSE'}`).join(', ')}]`).join(',\n          ')}]`,
       `\\* 持ち主だけができる行い`,
-      `OwnerOnly == {${actions.filter((action) => roles.owner[action] && !roles.editor[action] && !roles.reader[action] && !roles.none[action]).map(tlaString).join(', ')}}`,
+      `OwnerOnly == {${actions.filter((action) => allowed('owner', action) && names.every((role) => role === 'owner' || !allowed(role, action))).map(tlaString).join(', ')}}`,
       `MemberRow(u, s) == First({${members}[m] : m \\in {k \\in DOMAIN ${members} : ${members}[k].${member.user} = u /\\ ${members}[k].${member.scope} = s}})`,
       `\\* 今の状態での u の範囲 s での役割`,
       `Role(u, s) ==`,
       `  IF Get(${owners}, s) # Null /\\ Get(${owners}, s).${owner.user} = u THEN "owner"`,
       `  ELSE IF MemberRow(u, s) = Null THEN "none"`,
-      `  ELSE IF MemberRow(u, s).${flag} THEN "editor" ELSE "reader"`,
+      roleMode.member.kind === 'flag' ? `  ELSE IF MemberRow(u, s).${roleMode.member.field} THEN "editor" ELSE "reader"` : `  ELSE MemberRow(u, s).${roleMode.member.field}`,
       ``,
     );
   }
@@ -370,6 +403,13 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
     const name = `Delete_${table}`;
     environment.push(`${name} ==\n  \\E i \\in DOMAIN ${variable} :\n    /\\ ${variable}' = [j \\in DOMAIN ${variable} \\ {i} |-> ${variable}[j]]\n    /\\ UNCHANGED <<${[...others(table), 'last'].join(', ')}>>`);
     actionNames.push(name);
+  }
+  if (roleMode?.member.kind === 'role') {
+    const variable = tableVar(member.table);
+    const { field, names } = roleMode.member;
+    const action = `SetRole_${member.table}_${field}`;
+    environment.push(`${action} ==\n  \\E i \\in DOMAIN ${variable}, r \\in {${names.map(tlaString).join(', ')}} :\n    /\\ ${variable}' = [${variable} EXCEPT ![i].${field} = r]\n    /\\ UNCHANGED <<${[...others(member.table), 'last'].join(', ')}>>`);
+    actionNames.push(action);
   }
   for (const field of [...context.readBooleans].sort()) {
     const [table, name] = field.split('.') as [string, string];
