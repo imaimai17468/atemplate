@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 const PLUGIN = path.resolve(import.meta.dirname, '..', 'src', 'index.ts');
 const OXLINT = path.resolve(import.meta.dirname, '..', 'node_modules', '.bin', 'oxlint');
@@ -16,7 +27,7 @@ interface Diagnostic {
 
 /** files をアプリの形に置いて oxlint をかけ、atemplate のルールの結果だけを返す。 */
 function lint(rule: string, files: Record<string, string>, options?: unknown): Diagnostic[] {
-  const root = mkdtempSync(path.join(tmpdir(), 'atemplate-oxlint-'));
+  const root = temporary('atemplate-oxlint-');
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);

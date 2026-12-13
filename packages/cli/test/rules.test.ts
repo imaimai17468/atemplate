@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { mergeAgents, parseRule, writeRules } from '../src/rules.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 const DOCS = 'https://raw.githubusercontent.com/arkorlab/reactive-state/abc/docs/';
 
@@ -25,7 +36,7 @@ test('AGENTS.md の atemplate の段だけを差し替え、ほかの段は残�
 });
 
 test('各ハーネスの配置先に出力し、R: をバージョンの URL にし、原本が削除されたら削除する', () => {
-  const app = mkdtempSync(path.join(tmpdir(), 'atemplate-rules-'));
+  const app = temporary('atemplate-rules-');
   mkdirSync(path.join(app, 'atemplate', 'rules'), { recursive: true });
   writeFileSync(path.join(app, 'atemplate', 'rules', 'always.md'), '---\nname: always\ndescription: いつも\n---\n- 先に `R:ai/agents.md` を読む。\n');
   writeFileSync(path.join(app, 'atemplate', 'rules', 'app.md'), '---\nname: app\ndescription: app の判断\npaths:\n  - "src/app/**"\n---\n# app\n');

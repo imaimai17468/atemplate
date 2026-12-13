@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { upgrade } from '../src/upgrade.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 function write(file: string, text: string): void {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -18,7 +29,7 @@ function git(cwd: string, ...args: string[]): string {
 
 /** atemplate のリポジトリの代わり。雛形を 2 つのコミットで持つ。 */
 function repo(): { dir: string; v1: string; v2: string } {
-  const dir = mkdtempSync(path.join(tmpdir(), 'atemplate-upgrade-repo-'));
+  const dir = temporary('atemplate-upgrade-repo-');
   git(dir, 'init', '-q');
   const t = (file: string, text: string): void => write(path.join(dir, 'template', file), text);
   t('atemplate/managed.json', JSON.stringify({ files: ['next.config.ts', 'oxlint.config.ts', 'atemplate/stack.json'] }));
@@ -41,7 +52,7 @@ function repo(): { dir: string; v1: string; v2: string } {
 }
 
 function app(source: string, ref: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'atemplate-upgrade-app-'));
+  const dir = temporary('atemplate-upgrade-app-');
   const archive = execFileSync('git', ['archive', '--format=tar', ref, 'template'], { cwd: source });
   writeFileSync(path.join(dir, 't.tar'), archive);
   execFileSync('tar', ['-xf', 't.tar'], { cwd: dir });

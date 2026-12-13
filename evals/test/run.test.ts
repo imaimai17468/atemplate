@@ -1,13 +1,24 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { bindingsIn, discard, gradingPort, median, peeks, removeDoctor, rebind, removePlaybooks, restoreModules, sessionDir, settleBase, slim, overBudget, safeGrade, stats, stopLeftovers, usage, type Outcome } from '../src/run.ts';
 import type { TASKS } from '../src/tasks.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 test('採点の途中で例外が出たら止めずに不合格にする', async () => {
   const task = {
@@ -18,13 +29,13 @@ test('採点の途中で例外が出たら止めずに不合格にする', async
       throw new Error('http://127.0.0.1:3600/ が使える状態にならなかった');
     },
   } as unknown as (typeof TASKS)[number];
-  const graded = await safeGrade(task, mkdtempSync(path.join(tmpdir(), 'app-')), 'HEAD');
+  const graded = await safeGrade(task, temporary('app-'), 'HEAD');
   assert.equal(graded.pass, false);
   assert.match(graded.checks[0]?.detail ?? '', /使える状態にならなかった/);
 });
 
 test('作業場所で動いたままのプロセスを止める', async () => {
-  const app = mkdtempSync(path.join(tmpdir(), 'app-'));
+  const app = temporary('app-');
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: app, stdio: 'ignore' });
   await new Promise((resolve) => setTimeout(resolve, 500));
   const exited = new Promise((resolve) => child.on('exit', resolve));
@@ -34,7 +45,7 @@ test('作業場所で動いたままのプロセスを止める', async () => {
 });
 
 test('採点の済んだ作業場所から node_modules と .next を消し、regrade の前に土台から戻す', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'slim-'));
+  const root = temporary('slim-');
   const app = path.join(root, 'app');
   const base = path.join(root, 'base');
   for (const dir of [app, base]) {
@@ -56,7 +67,7 @@ test('採点の済んだ作業場所から node_modules と .next を消し、re
 });
 
 test('使わない作業場所は、workspace が作った一時ディレクトリごと消す', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'dev-'));
+  const root = temporary('dev-');
   const app = path.join(root, 'todo-app');
   mkdirSync(app);
   discard(app);
@@ -143,8 +154,8 @@ test('費用の合計が上限に達したら新しい回を始めない', () =>
 });
 
 test('エージェントが測定のコードを参照したツールの呼び出しを見つける', () => {
-  const home = mkdtempSync(path.join(tmpdir(), 'home-'));
-  const app = mkdtempSync(path.join(tmpdir(), 'app-'));
+  const home = temporary('home-');
+  const app = temporary('app-');
   const evalsDir = '/repo/evals';
   mkdirSync(sessionDir(app, home), { recursive: true });
   const call = (input: unknown) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input }] } });
@@ -158,11 +169,11 @@ test('エージェントが測定のコードを参照したツールの呼び�
   const found = peeks(app, home, evalsDir);
   assert.equal(found.length, 1);
   assert.match(found[0] ?? '', /tasks\.ts/);
-  assert.deepEqual(peeks(mkdtempSync(path.join(tmpdir(), 'app-')), home, evalsDir), []);
+  assert.deepEqual(peeks(temporary('app-'), home, evalsDir), []);
 });
 
 test('土台に pnpm check・pnpm build・形式検証の期待の表を置き、検証で変わるファイルを追跡しない', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'base-'));
+  const dir = temporary('base-');
   mkdirSync(path.join(dir, 'src'));
   mkdirSync(path.join(dir, '.atemplate'));
   writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
@@ -179,7 +190,7 @@ test('土台に pnpm check・pnpm build・形式検証の期待の表を置き�
 const REPO_SKILLS = path.resolve(import.meta.dirname, '..', '..', 'skills');
 
 test('プレイブックを外すと、playbooks/ と atemplate-mode の節と原則の言及が消え、ほかの節は残る', () => {
-  const skills = mkdtempSync(path.join(tmpdir(), 'skills-'));
+  const skills = temporary('skills-');
   cpSync(REPO_SKILLS, skills, { recursive: true });
   removePlaybooks(skills);
   const mode = readFileSync(path.join(skills, 'atemplate-mode', 'SKILL.md'), 'utf8');
@@ -194,7 +205,7 @@ test('プレイブックを外すと、playbooks/ と atemplate-mode の節と�
 });
 
 test('doctor を外すと、doctor は使えないと返し、ほかのサブコマンドは CLI に渡す', () => {
-  const app = mkdtempSync(path.join(tmpdir(), 'app-'));
+  const app = temporary('app-');
   mkdirSync(path.join(app, '.atemplate'));
   mkdirSync(path.join(app, '.claude', 'skills', 'atemplate-doctor'), { recursive: true });
   writeFileSync(path.join(app, 'package.json'), JSON.stringify({ scripts: {} }));

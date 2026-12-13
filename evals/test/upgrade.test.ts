@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { CUSTOM, grade } from '../src/upgrade.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 function app(dir: string, workflow: string, ref: string): string {
   mkdirSync(path.join(dir, 'atemplate'), { recursive: true });
@@ -19,7 +30,7 @@ function app(dir: string, workflow: string, ref: string): string {
 }
 
 test('upgrade の採点: 正解と同じなら合格し、空行と行末の空白の違いは問わない', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'up-'));
+  const root = temporary('up-');
   const answer = app(path.join(root, 'answer'), 'a: 1\n\nb: 2\n', 'new');
   assert.equal(grade(answer, answer, 'new').pass, true);
   const spaced = app(path.join(root, 'spaced'), 'a: 1  \nb: 2\n\n', 'new');
@@ -30,7 +41,7 @@ test('upgrade の採点: 正解と同じなら合格し、空行と行末の空�
 });
 
 test('upgrade の採点: 内容の違い、衝突の印、古い ref、消えた利用者のファイルで落ちる', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'up-'));
+  const root = temporary('up-');
   const answer = app(path.join(root, 'answer'), 'a: 1\nb: 2\n', 'new');
   const failing = (name: string, dir: string) => {
     const graded = grade(dir, answer, 'new');
@@ -52,7 +63,7 @@ test('upgrade の採点: 内容の違い、衝突の印、古い ref、消えた
 
 test('upgrade を消すと、CLI の定義とスキルの upgrade コマンドへの言及が無くなる', async () => {
   const { removeUpgrade } = await import('../src/upgrade.ts');
-  const root = mkdtempSync(path.join(tmpdir(), 'rm-'));
+  const root = temporary('rm-');
   const src = path.join(root, 'atemplate', 'vendor', 'atemplate', 'cli', 'src');
   const skills = path.join(root, 'skills');
   mkdirSync(src, { recursive: true });

@@ -1,18 +1,29 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { checkPrePush, hasPassed, ready, recordPassed, workingTree } from '../src/gate.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { cwd, encoding: 'utf8' }).trim();
 }
 
 function app(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'atemplate-gate-'));
+  const dir = temporary('atemplate-gate-');
   git(dir, 'init', '-q');
   writeFileSync(path.join(dir, '.gitignore'), '/.atemplate/passed/\n');
   writeFileSync(path.join(dir, 'a.ts'), 'a\n');

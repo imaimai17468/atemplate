@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { DEFAULT_RULES, globToRegExp, newBuildRoot, normalizeSource, removeBuildCopies, scanStatic } from '../src/bundle.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 test('glob の ** は区切りをまたぎ * はまたがない', () => {
   assert.equal(globToRegExp('src/**/*.operations.ts').test('src/a/b/todos.operations.ts'), true);
@@ -22,7 +33,7 @@ test('ソースマップの source をアプリからの相対にする', () => 
 });
 
 function staticDir(files: Record<string, string>): { root: string; app: string } {
-  const root = mkdtempSync(path.join(tmpdir(), 'atemplate-bundle-test-'));
+  const root = temporary('atemplate-bundle-test-');
   const app = path.join(root, 'app');
   for (const [name, body] of Object.entries(files)) {
     const file = path.join(root, 'static', name);

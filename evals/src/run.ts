@@ -222,9 +222,11 @@ export function freshHistory(app: string): string {
 function lintRule(app: string, rule: string, file: string): number {
   const plugin = path.join(ROOT, 'packages', 'oxlint-plugin', 'src', 'index.ts');
   const oxlint = path.join(ROOT, 'packages', 'oxlint-plugin', 'node_modules', '.bin', 'oxlint');
-  const config = path.join(mkdtempSync(path.join(tmpdir(), 'lint-')), 'oxlintrc.json');
+  const work = mkdtempSync(path.join(tmpdir(), 'lint-'));
+  const config = path.join(work, 'oxlintrc.json');
   writeFileSync(config, JSON.stringify({ plugins: [], jsPlugins: [plugin], rules: { [`atemplate/${rule}`]: 'error' } }));
   const result = spawnSync(oxlint, ['-c', config, '--format', 'json', file], { cwd: app, encoding: 'utf8' });
+  rmSync(work, { recursive: true, force: true });
   const parsed = JSON.parse(result.stdout) as { diagnostics: Array<{ code: string }> };
   return parsed.diagnostics.filter((each) => each.code.includes('atemplate')).length;
 }
