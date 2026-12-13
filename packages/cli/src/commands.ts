@@ -20,6 +20,16 @@ export interface Command {
   readonly run: (values: Values, positionals: readonly string[]) => Promise<number> | number;
 }
 
+/** 検証用に起動するポート。同じ機械で複数のアプリを検証するとき、環境変数で重ならないようにする。 */
+export function defaultPort(env: NodeJS.ProcessEnv = process.env): string {
+  const port = env['ATEMPLATE_PORT'];
+  if (port === undefined || port === '') return '3100';
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65_535) {
+    throw new Error(`ATEMPLATE_PORT が 1〜65535 の数ではない: ${port}`);
+  }
+  return port;
+}
+
 export function text(values: Values, key: string, fallback: string): string {
   const value = values[key];
   return typeof value === 'string' ? value : fallback;
@@ -194,6 +204,8 @@ export const COMMANDS: Record<string, Command> = {
     help: [
       '使い方: atemplate launch [--app <dir>] [--port 3100] [--fresh]',
       '',
+      '--port を省略すると環境変数 ATEMPLATE_PORT、それも無ければ 3100 を使う。',
+      '',
       '使える状態は GET / が 200 を返し authority が動き出したときとする。',
       '--fresh は .data/authority を削除して seed から再作成する。',
       '同じアプリで 2 つ以上は起動しない。停止は atemplate cleanup で行う。',
@@ -202,7 +214,7 @@ export const COMMANDS: Record<string, Command> = {
     async run(values) {
       const state = await launch({
         app: text(values, 'app', process.cwd()),
-        port: Number(text(values, 'port', '3100')),
+        port: Number(text(values, 'port', defaultPort())),
         fresh: values.fresh === true,
       });
       console.log(JSON.stringify(state, null, 2));
@@ -226,6 +238,7 @@ export const COMMANDS: Record<string, Command> = {
       '',
       '<check> を省略すると設定にある検証をすべて実行する。起動中のインスタンスが無ければ起動し、最後に停止する。',
       '--skip は省略時の全検証から除く検証（atemplate ready の軽い実行が使う）。',
+      '起動するポートは --port、環境変数 ATEMPLATE_PORT、3100 の順に決める。atemplate ready もこの環境変数に従う。',
       '',
       '検証:',
       '  doctor      起動中のインスタンスが検証に使えるかを読み取りだけで確認する',
@@ -270,7 +283,7 @@ export const COMMANDS: Record<string, Command> = {
       const launchedHere = needsBrowser && typeof values.url !== 'string' && (running === null || !alive(running.pid));
       if (launchedHere) {
         log('検証用に reactive dev を起動する');
-        await launch({ app, port: Number(text(values, 'port', '3100')), fresh: true });
+        await launch({ app, port: Number(text(values, 'port', defaultPort())), fresh: true });
       }
       const options = check === 'all' && typeof values.base !== 'string' && isGitRepo(app) ? { ...values, base: 'HEAD' } : values;
       let ok = true;

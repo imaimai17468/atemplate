@@ -6,6 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -97,6 +98,22 @@ export function copyTemplate(source, dir, atemplateRef) {
   return writeManifest(dir, atemplateRef);
 }
 
+/**
+ * エージェントが next dev を起動すると、Next.js は AGENTS.md に自身の節を追記する。
+ * 同じ節を先に書いておき、最初の検証で作業ツリーが変わらないようにする。
+ */
+export function writeNextAgentRules(dir) {
+  const require = createRequire(path.join(dir, 'package.json'));
+  let agentFiles;
+  try {
+    agentFiles = require('next/dist/server/lib/generate-agent-files.js');
+  } catch {
+    log('Next.js のエージェント向けの節を書く関数が見つからない。AGENTS.md は最初の pnpm dev で変わる');
+    return;
+  }
+  agentFiles.writeAgentFiles(dir);
+}
+
 async function main(argv) {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -135,6 +152,11 @@ async function main(argv) {
     execFileSync('pnpm', ['install'], { cwd: dir, stdio: 'inherit', env });
     log('ルールを Claude Code・Cursor・Codex の配置先に出力する');
     execFileSync(process.execPath, ['atemplate/vendor/atemplate/cli/src/cli.ts', 'rules'], { cwd: dir, stdio: 'inherit', env });
+    // 最初の pnpm dev やビルドが書く生成物を最初のコミットに含める。含めないと、最初の atemplate ready が
+    // 「実行中に作業ツリーが変わった」で失敗し、全検証をもう一度実行することになる。
+    log('reactive-state の生成物（.reactive/ と生成ルート）を作る');
+    execFileSync('pnpm', ['build'], { cwd: dir, stdio: 'inherit', env });
+    writeNextAgentRules(dir);
   }
   if (values['no-git'] !== true) {
     execFileSync('git', ['init', '-q'], { cwd: dir });
