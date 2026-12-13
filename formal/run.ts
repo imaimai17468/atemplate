@@ -6,11 +6,13 @@
  *   node formal/run.ts --app <src> --expect <expect.json>
  *                                       アプリ用のモデルを作って確かめる (fixture と雛形の代わりに)
  *   node formal/run.ts --list                  検査の一覧
+ *   node formal/run.ts --keep                  期待どおりの検査も TLC の出力 (反例を含む) を残してパスを出す
  *
  * 順番: 道具 (Java と tla2tools.jar) -> TLA+ のモデル -> アプリ用のモデル -> コンパイラの性質。
- * 破れた検査の反例は作業ディレクトリに残す。パスを出すので /statechart で読む。
+ * 期待と違った検査だけ、TLC の出力 (反例を含む) を作業ディレクトリの out.txt に残してパスを出す。/statechart で読む。
+ * 期待どおりの検査 (破れるはずの検査が破れたときも) は作業ディレクトリを消す。--keep なら消さない。
  */
-import { rmSync, writeFileSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -19,9 +21,10 @@ import { applyVariant, FIXTURE_VARIANTS } from './src/app-model/fixture-variants
 import { generateAppModel, propertiesOf, type Property, readExpectation } from './src/app-model/generate.ts';
 import { TEMPLATE_VARIANTS } from './src/app-model/template-variants.ts';
 import { UnsupportedError } from './src/app-model/translate.ts';
-import { type Expectation, discoverModelChecks, judge } from './src/checks.ts';
+import { type Expectation, discoverModelChecks } from './src/checks.ts';
 import { brokenCompilerCopy, runCompilerProperty } from './src/compiler/property.ts';
 import { ensureReactiveState } from './src/reactive-state.ts';
+import { describe, type Outcome, settle } from './src/report.ts';
 import { runTlc, type TlcResult } from './src/tlc.ts';
 import { ensureJava, ensureTlaTools } from './src/tools.ts';
 
@@ -35,32 +38,14 @@ const TEMPLATE_EXPECT = path.join(ROOT, 'app', 'template.expect.json');
 const EXPRS_SRC = path.join(ROOT, 'app', 'exprs', 'src');
 const EXPRS_EXPECT = path.join(ROOT, 'app', 'exprs.expect.json');
 
-interface Outcome {
-  readonly id: string;
-  readonly expected: boolean;
-  readonly line: string;
-}
-
 const outcomes: Outcome[] = [];
 const log = (line: string): void => { console.log(line); };
 
-function describe(expect: Expectation): string {
-  return expect.result === 'pass' ? '通る' : `${expect.invariant} が破れる (${expect.kind})`;
-}
+/** --keep なら期待どおりの検査の作業ディレクトリも残す。 */
+let keepAll = false;
 
-function report(id: string, expect: Expectation, result: TlcResult, extra = ''): void {
-  const problem = judge(expect, result);
-  const states = result.distinctStates === null ? '' : ` ${result.distinctStates} 状態`;
-  if (problem === null) {
-    const what = result.outcome === 'pass' ? '通った' : `${result.invariant} が破れた`;
-    const kept = result.outcome === 'violation' ? ` 反例: ${path.join(result.workDir, 'out.txt')}` : '';
-    outcomes.push({ id, expected: true, line: `ok      ${id}: ${what}${states}${extra}${kept}` });
-    if (result.outcome === 'violation') writeFileSync(path.join(result.workDir, 'out.txt'), result.output);
-    else rmSync(result.workDir, { recursive: true, force: true });
-  } else {
-    writeFileSync(path.join(result.workDir, 'out.txt'), result.output);
-    outcomes.push({ id, expected: false, line: `違う    ${id}: 期待は「${describe(expect)}」。${problem}。出力: ${path.join(result.workDir, 'out.txt')}` });
-  }
+function report(id: string, expect: Expectation, result: TlcResult, extra = '', kept?: (workDir: string) => string): void {
+  outcomes.push(settle(id, expect, result, extra, kept, keepAll));
   log(outcomes.at(-1)?.line ?? '');
 }
 
@@ -75,9 +60,11 @@ async function main(): Promise<number> {
       seed: { type: 'string', default: '20261210' },
       workers: { type: 'string' },
       list: { type: 'boolean', default: false },
+      keep: { type: 'boolean', default: false },
       'skip-compiler': { type: 'boolean', default: false },
     },
   });
+  keepAll = values.keep;
   const selected = (id: string): boolean => values.only === undefined || id.includes(values.only);
   const modelChecks = discoverModelChecks(MODELS).filter((check) => selected(check.id));
   type Variant = (typeof FIXTURE_VARIANTS)[number];
@@ -117,10 +104,9 @@ async function main(): Promise<number> {
     try {
       const model = generateAppModel({ srcDir: path.resolve(values.app), expectation });
       const result = await runTlc({ java, jar, model: { name: 'AppPermissions.tla', text: model.tla }, config: { name: 'AppPermissions.cfg', text: model.cfg } });
-      writeFileSync(path.join(result.workDir, 'AppPermissions.tla'), model.tla);
       for (const write of model.covered) log(`        ${write.file}:${write.line} ${write.component} -> ${write.table}.${write.field} (${write.guards.join(', ') || 'ヘルパー無し'})`);
       for (const line of model.abstracted) log(`        対象外 (入力の検査): ${line}`);
-      report('AppPermissions', { result: 'pass' }, result, ` ${propertiesOf(expectation).join(' ')} モデル: ${path.join(result.workDir, 'AppPermissions.tla')}`);
+      report('AppPermissions', { result: 'pass' }, result, ` ${propertiesOf(expectation).join(' ')}`, (workDir) => ` モデル: ${path.join(workDir, 'AppPermissions.tla')}`);
     } catch (error) {
       if (!(error instanceof UnsupportedError)) throw error;
       outcomes.push({ id: 'AppPermissions', expected: false, line: `違う    AppPermissions: 生成できない: ${error.message}` });
@@ -141,7 +127,6 @@ async function main(): Promise<number> {
       });
       // アプリ用のモデルは小さい。worker を 1 つにすると幅優先の順が決まり反例が最短になる。
       const result = await runTlc({ java, jar, model: { name: 'AppPermissions.tla', text: model.tla }, config: { name: 'AppPermissions.cfg', text: model.cfg }, workers: workers ?? '1' });
-      if (variant !== null) writeFileSync(path.join(result.workDir, 'AppPermissions.tla'), model.tla);
       report(id, expect, result);
     } catch (error) {
       if (!(error instanceof UnsupportedError)) throw error;
