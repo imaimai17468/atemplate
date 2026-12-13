@@ -403,3 +403,33 @@ test('FVSA: role の期待の誤りを止める', () => {
     /seed の members\.a-ben の role \(writer\) が roles に無い/,
   );
 });
+
+const CREATE_TEAM = `"use server";
+import { requireUser } from "@arkorlab/reactive-state/server";
+import { db } from "@/data/db";
+export async function createTeam(memo) {
+  await db.transaction(async () => {
+    const user = await requireUser();
+    await db.teams.insert({ ownerId: OWNER, memo });
+  });
+}
+`;
+
+test('FVSA: 範囲の根の表への insert は、作った人が持ち主になることを確かめる', () => {
+  const model = generateAppModel({ srcDir: fvsaApp({ 'data/teams.operations.ts': CREATE_TEAM.replace('OWNER', 'user.id') }), expectation: FVSA_EXPECT });
+  assert.match(model.tla, /W_createTeam_insert ==[\s\S]*?role \|-> "owner", action \|-> "\(create\)",\n {16}rule \|-> \(\(\[id \|-> u\]\)\.id\) = u,/);
+  const other = generateAppModel({ srcDir: fvsaApp({ 'data/teams.operations.ts': CREATE_TEAM.replace('OWNER', '"ann"') }), expectation: FVSA_EXPECT });
+  assert.match(other.tla, /rule \|-> \("ann"\) = u,/);
+  assert.throws(
+    () => generateAppModel({ srcDir: fvsaApp({ 'data/teams.operations.ts': CREATE_TEAM.replace('ownerId: OWNER, ', '') }), expectation: FVSA_EXPECT }),
+    /createTeam の insert に持ち主のフィールド ownerId が無い/,
+  );
+});
+
+test('FVSA: writes の "表.フィールド" は表の行いより優先する', () => {
+  const model = generateAppModel({ srcDir: fvsaApp(), expectation: { ...FVSA_EXPECT, writes: { ...FVSA_EXPECT.writes, 'notes.body': 'manage' } } });
+  assert.match(model.tla, /Action_notes_body == "manage"/);
+  assert.match(model.tla, /W_NoteEditor_body_1 ==[\s\S]*?action \|-> Action_notes_body/);
+  assert.match(model.tla, /W_removeNote_delete ==[\s\S]*?action \|-> Action_notes,/);
+  assert.throws(() => generateAppModel({ srcDir: fvsaApp(), expectation: { ...FVSA_EXPECT, writes: { ...FVSA_EXPECT.writes, 'notes.body': 'fly' } } }), /writes\.notes\.body は roles の行いの名前/);
+});

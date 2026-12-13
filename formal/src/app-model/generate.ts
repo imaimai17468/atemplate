@@ -158,6 +158,8 @@ interface WriteAction {
   readonly rid: string | null;
   /** insert のときの範囲。 */
   readonly scope: string | null;
+  /** 範囲の根の表 (scope.owner の表) への insert のときの、新しい行の持ち主の値。 */
+  readonly owner?: string;
 }
 
 type MemberRole = { readonly kind: 'flag'; readonly field: string } | { readonly kind: 'role'; readonly field: string; readonly names: readonly string[] };
@@ -264,7 +266,18 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
         const guard = translateStatements(operation.guard, scope, context);
         const rid = operation.id === null ? null : translateExpression(operation.id, scope, context).code;
         let scopeCode: string | null = null;
-        if (rid === null) {
+        let ownerCode: string | undefined;
+        const valueOf = (field: string): ts.Expression | null => {
+          const property = operation.values?.properties.find((each) => each.name !== undefined && ts.isIdentifier(each.name) && each.name.text === field);
+          if (property === undefined) return null;
+          return ts.isShorthandPropertyAssignment(property) ? property.name : ts.isPropertyAssignment(property) ? property.initializer : null;
+        };
+        if (rid === null && operation.table === owner.table) {
+          // 範囲の根の行を作る。新しい範囲には役割がまだ無いので、作った人が持ち主になることを確かめる。
+          const value = valueOf(owner.user);
+          if (value === null) throw new UnsupportedError(`${file}:${operation.line}: ${operation.name} の insert に持ち主のフィールド ${owner.user} が無い`);
+          ownerCode = translateExpression(value, scope, context).code;
+        } else if (rid === null) {
           const field = expectation.scope.of[operation.table];
           if (field === undefined) throw new UnsupportedError(`expect.json の scope.of に ${operation.table} が無い`);
           const property = operation.values?.properties.find((each) => each.name !== undefined && ts.isIdentifier(each.name) && each.name.text === field);
@@ -273,7 +286,7 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
           if (value === null) throw new UnsupportedError(`${file}:${operation.line}: ${field} の値を読めない`);
           scopeCode = translateExpression(value, scope, context).code;
         }
-        const used = usedParams(operation.params, [guard.code, rid ?? '', scopeCode ?? '']);
+        const used = usedParams(operation.params, [guard.code, rid ?? '', scopeCode ?? '', ownerCode ?? '']);
         const params = ['u', ...used.map((param) => `p_${param}`)];
         const guardName = `O_${safeName(operation.name)}`;
         const relative = path.relative(srcDir, file);
@@ -288,6 +301,7 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
           component: operation.name,
           rid,
           scope: scopeCode,
+          ...(ownerCode === undefined ? {} : { owner: ownerCode }),
         });
         covered.push({ component: operation.name, file: relative, line: operation.line, table: operation.table, field: `(${operation.method})`, via: operation.method, guards: guardNames(operation.guard, index) });
       }
@@ -306,6 +320,13 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
     if (roleMode !== null) {
       if (typeof rule !== 'string' || !roleMode.actions.includes(rule)) throw new UnsupportedError(`expect.json の writes.${table} は roles の行いの名前 (${roleMode.actions.join(' ')}) にする`);
       rules.push(`Action_${table} == ${tlaString(rule)}`);
+      // フィールドごとの行い ("表.フィールド")。表の行いより優先する。
+      for (const field of [...new Set(covered.filter((write) => write.table === table).map((write) => write.field))].sort()) {
+        const fieldRule = expectation.writes[`${table}.${field}`];
+        if (fieldRule === undefined) continue;
+        if (typeof fieldRule !== 'string' || !roleMode.actions.includes(fieldRule)) throw new UnsupportedError(`expect.json の writes.${table}.${field} は roles の行いの名前 (${roleMode.actions.join(' ')}) にする`);
+        rules.push(`Action_${table}_${safeName(field)} == ${tlaString(fieldRule)}`);
+      }
     } else {
       if (typeof rule === 'string') throw new UnsupportedError(`expect.json の writes.${table} に行いの名前を書くときは roles が要る`);
       if (expectation.permissions === undefined) throw new UnsupportedError('expect.json に permissions が無い');
@@ -423,6 +444,21 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
     actionNames.push(write.name);
     const table = tableVar(write.table);
     const quantifiers = ['u \\in Users', ...write.params.map((param) => `p_${param} \\in Ids`)].join(', ');
+    if (write.owner !== undefined) {
+      // 範囲の根の行を作る書き込み。新しい行の持ち主は書いた人でなければならない。
+      return [
+        `\\* ${write.comment}`,
+        `${write.name} ==`,
+        `  \\E ${quantifiers} :`,
+        `    /\\ ${write.guard}`,
+        `    /\\ last' = [component |-> ${tlaString(write.component)}, table |-> ${tlaString(write.table)}, field |-> ${tlaString(write.field)},`,
+        `                user |-> u, record |-> "(new)",`,
+        ...(roleMode !== null ? [`                role |-> "owner", action |-> "(create)",`] : []),
+        `                rule |-> (${write.owner}) = u,`,
+        `                member |-> TRUE]`,
+        `    /\\ UNCHANGED tables`,
+      ].join('\n');
+    }
     const lets = write.rid === null ? [`s == ${write.scope}`] : [`rid == ${write.rid}`];
     const conditions = [write.guard];
     const recordCode = write.rid === null ? '"(new)"' : 'rid';
@@ -435,7 +471,8 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
       `user |-> u, record |-> ${recordCode}`,
     ];
     if (roleMode !== null) {
-      fields.push(`role |-> Role(u, ${scopeOf}), action |-> Action_${write.table}`, `rule |-> Roles[Role(u, ${scopeOf})][Action_${write.table}]`);
+      const action = expectation.writes[`${write.table}.${write.field}`] === undefined ? `Action_${write.table}` : `Action_${write.table}_${safeName(write.field)}`;
+      fields.push(`role |-> Role(u, ${scopeOf}), action |-> ${action}`, `rule |-> Roles[Role(u, ${scopeOf})][${action}]`);
     } else {
       fields.push(`rule |-> Rule_${write.table}(u, ${table}[rid])`);
     }
