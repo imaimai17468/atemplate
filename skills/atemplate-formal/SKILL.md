@@ -124,13 +124,13 @@ pnpm atemplate verify formal
 - `db.ts` の `database()`: 表とフィールドの型と seed の行です。seed がモデルの最初の状態になります。
 - `*.reactive.tsx`: 最初の `useReactiveState` かフックの呼び出しの前までをサーバー部として訳します。setter を使う `useReactiveState(ref.field)` を書き込みとして数えます。`FieldRef` の引数を setter 付きで束ねるカスタムフック (例: `useEstimate`) の呼び出しも書き込みとして数えます。
 - 関数: サーバー部が呼ぶ関数を import からたどります。`@/` と相対パスの import だけをたどります。async の関数 (権限ヘルパーや `loadProjectContext`) は `forbidden()` で拒否する演算子 `H_` に訳します。async でない関数 (domain の純粋関数) は値を返す演算子 `F_` に訳します。呼ぶ側の引数の型ごとに訳します。
-- `'use server'` で始まるファイル: 役割の表の期待のときだけ読みます。export された async 関数をサーバー操作とみなします。最後の文の `await db.<表>.insert/update/delete(...)` を書き込みとして数えます。その前の文を権限の確認として訳します。`await db.transaction(async () => { ... })` の 1 文で包んであればその中を読みます。
+- `'use server'` で始まるファイル: 役割の表の期待のときだけ読みます。export された async 関数をサーバー操作とみなします。本体の文の `await db.<表>.insert/update/delete(...)` と、1 文だけを持つ `for (const x of 行) { await db.<表>.update/delete(...) }` を書き込みとして数えます。最後の文は書き込みにします。書き込みごとに、それより前の書き込みでない文を権限の確認として訳します。for の書き込みは、確認の後で読んだ行のどれにも書く書き込みになります。`await db.transaction(async () => { ... })` の 1 文で包んであればその中を読みます。
 
 モデルの環境はサーバー部が読む表の行を消します。条件で読む真偽値も切り替えます。これでメンバーを外すことと編集権限を外すことを表します。書き込みはどの利用者がどの props で書いても扱います。authority の再生と同じくサーバー部が今の状態で通れば書き込みが通ります。
 
 ### 訳せる TypeScript
 
-訳せる形はこれだけです。ほかの形に出会うと `UnsupportedError` で停止します。メッセージにはファイルと行と形の名前 (TypeScript の `SyntaxKind`) が入ります。推測では訳しません。
+訳せる形はこれだけです。推測では訳しません。権限の判定に使わない値は訳さなくてかまいません。訳せない式で作った `const` の値は、権限の判定 (`forbidden()` の条件、`return`、関数の引数、書き込む行や範囲) に使われたときにだけ `UnsupportedError` で停止します。メッセージには使った場所と元の式のファイルと行と形の名前 (TypeScript の `SyntaxKind`) が入ります。権限の判定に使う値は、下の訳せる式で作るかサーバー操作の引数で受け取ります。
 
 async の関数とサーバー部で訳す文:
 
@@ -139,6 +139,7 @@ async の関数とサーバー部で訳す文:
 - `const x = db.<表>.ref(id)` と `const x = 式`
 - `const [x] = await db.<表>.findMany(...)`
 - `if (条件) forbidden()` と `if (条件) return 式` と `return 式`
+- `if (条件) throw new X(...)` (`forbidden()` でない throw)。入力の検査とみなします。条件の訳せる部分 (`||` の項) だけで拒否します。訳せない部分では throw しないとみなし、生成器の出力とモデルの頭に「対象外」として書きます。書き込みが通る道が増えるだけなので、権限の誤りを見落としません。
 
 純粋関数で訳す文:
 
@@ -149,12 +150,13 @@ async の関数とサーバー部で訳す文:
 訳す式:
 
 - 名前と文字列と数と真偽値と `null` と `undefined`
-- `!` `&&` `||` `===` `!==` `==` `!=` と三項演算子
+- `!` `&&` `||` `??` `===` `!==` `==` `!=` と三項演算子
+- 配列の literal (最上位の `const` を含む) と、その `find((x) => 式)` `some((x) => 式)` `includes(値)`
 - `a.b` と `a?.b` と `[0]` とオブジェクトの literal
 - 純粋関数の呼び出し
 - `await db.<表>.get(id)` と `await db.<表>.findMany({ where })`
 
-拒否する形の例: `switch` `for` `while` `try`。`let` と `var`。アロー関数や値として export した関数。再帰。既定値や残りの引数。オブジェクトの分割代入。`[0]` 以外の添字。`<` などの比べ。式の中の `await` 付きの関数の呼び出し。
+拒否する形の例: `switch` `while` `try`。書き込みの for 以外の `for`。`Promise.all` や `map` の中の書き込み。`let` と `var`。アロー関数や値として export した関数。再帰。既定値や残りの引数。オブジェクトの分割代入。`[0]` 以外の添字。`<` などの比べ。式の中の `await` 付きの関数の呼び出し。
 
 関数の引数の型は書かれた注釈ではなく呼ぶ側の値から決めます。User は `id` だけを持つ値です。
 
@@ -209,6 +211,8 @@ async の関数とサーバー部で訳す文:
 - `todo-editor-no-check` は TodoEditor が利用者しか確認しない変種です。`RemovedMemberCannotWrite` が破れます。反例は 1 手です。どのプロジェクトのメンバーでもない carol が t1 の title を書けます。
 - `missing-membership-can-edit` は `loadProjectContext` がメンバーシップの無い人を書けるメンバーとして返す変種です。`RemovedMemberCannotWrite` が破れます。反例は上と同じ 1 手です。
 
+生成器の訳し方は `<formal>/app/exprs` の小さなアプリで確認しています。実アプリで生成器が止まった形 (FormData の読み取りと入力の検査、`find(...) ?? null`、for の中の書き込み) を持ちます。元のアプリは通ります。`<formal>/src/app-model/exprs-variants.ts` の 3 つの壊した版 (権限を確かめない `createTask`、`!==` の `find`、where の無いコメントの削除) はどれも `WritesFollowRule` が破れます。
+
 fixture では次を確認しています。
 
 - 元の fixture は通ります (2736 状態)。
@@ -238,7 +242,7 @@ fixture では次を確認しています。
 | Revocation | メンバー 1 人と持ち主 1 人。データの変更 2 回。書き込み 2 回。描画は 1 ステップで読むとみなす (external の表でも)。セッションの終了は扱わない。 |
 | RowChangedRetry | 1 つの apply (+1)。送信 3 回。ほかの書き手の +10 が 3 回。行の削除は扱わない。時間切れと停止を起こすのは `_faults` と `_finding` だけ。 |
 | DeployRollback | デプロイ A と B。B をデプロイしてから A へロールバックする。リクエスト 2 本。keep は 0 と 1。Cloudflare が 1 つのリクエストを 1 つの edge のバージョンで実行することは前提とする。reactive-state の呼び出しではページの build と authority の build だけを部品として数える。 |
-| AppPermissions | seed の行から始める。環境は行を消すことと真偽値を切り替えることだけ。文字列のフィールド (ownerId や projectId) は変えない。行を追加しない。props とサーバー操作の引数は seed の id から選ぶ。親コンポーネントのサーバー部は数えない。authority は親も再生するのでここでの判定は厳しめになる。サーバー操作の権限の確認と書き込みは 1 つの手順とみなす (`db.transaction` の中)。サーバー操作の書き込みは状態を変えない。行を消すことは環境が表す。読み取りの権限は書き込みの経路では確認しない。`DomainMatchesTable` が domain の関数の読む判断を表と比べる。 |
+| AppPermissions | seed の行から始める。環境は行を消すことと真偽値を切り替えることだけ。文字列のフィールド (ownerId や projectId) は変えない。行を追加しない。props とサーバー操作の引数は seed の id から選ぶ。親コンポーネントのサーバー部は数えない。authority は親も再生するのでここでの判定は厳しめになる。サーバー操作の権限の確認と書き込みは 1 つの手順とみなす (`db.transaction` の中)。書き込みの後の文は、その書き込みの確認に数えない。サーバー操作の書き込みは状態を変えない。行を消すことは環境が表す。読み取りの権限は書き込みの経路では確認しない。`DomainMatchesTable` が domain の関数の読む判断を表と比べる。 |
 | コンパイラ | 上に書いた配置と包み方の組み合わせだけ。拒否された部品は数えるが内容は確認しない。 |
 
 検証していないもの:

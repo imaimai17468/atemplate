@@ -1,15 +1,27 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import ts from 'typescript';
 
+import { EXPRS_VARIANTS } from '../src/app-model/exprs-variants.ts';
 import { applyVariant, FIXTURE_VARIANTS } from '../src/app-model/fixture-variants.ts';
 import { type AppExpectation, generateAppModel, propertiesOf, readExpectation } from '../src/app-model/generate.ts';
 import { TEMPLATE_VARIANTS } from '../src/app-model/template-variants.ts';
 import { tlaString, UnsupportedError } from '../src/app-model/translate.ts';
+
+/** テストで作った一時ディレクトリ。終わったら消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 const DB = `import { boolean, database, table, text } from '@arkorlab/reactive-state/server';
 export const db = database(
@@ -71,7 +83,7 @@ const EXPECT: AppExpectation = {
 };
 
 function app(check: string): string {
-  const src = mkdtempSync(path.join(tmpdir(), 'atemplate-formal-app-'));
+  const src = temporary('atemplate-formal-app-');
   mkdirSync(path.join(src, 'components'));
   writeFileSync(path.join(src, 'db.ts'), DB);
   writeFileSync(path.join(src, 'permissions.ts'), PERMISSIONS);
@@ -114,7 +126,7 @@ test('TLA+ の文字列は ASCII だけにする', () => {
 });
 
 test('fixture の壊し方は置き換え元がちょうど 1 回出るときだけ当たる', () => {
-  const src = mkdtempSync(path.join(tmpdir(), 'atemplate-formal-variant-'));
+  const src = temporary('atemplate-formal-variant-');
   mkdirSync(path.join(src, 'components'));
   const variant = FIXTURE_VARIANTS.find((each) => each.id === 'todo-editor-no-check');
   assert.ok(variant !== undefined);
@@ -243,7 +255,7 @@ const FVSA_EXPECT: AppExpectation = {
 };
 
 function fvsaApp(files: Readonly<Record<string, string>> = {}): string {
-  const src = mkdtempSync(path.join(tmpdir(), 'atemplate-formal-fvsa-'));
+  const src = temporary('atemplate-formal-fvsa-');
   const all: Record<string, string> = {
     'data/db.ts': FVSA_DB,
     'data/access.ts': FVSA_ACCESS,
@@ -275,8 +287,12 @@ test('FVSA: import をたどって domain の純粋関数と事実を読む関�
   // 関数の中の requireUser() は呼ぶ側の利用者を受け取る。
   assert.match(model.tla, /H_assertCanEdit\(a_acting, a_teamId\) ==/);
   assert.match(model.tla, /O_removeNote\(u, p_teamId, p_id\) ==\n {2}LET r\d+ == H_assertCanEdit\(u, p_teamId\)/);
-  // insert は値の範囲のフィールドで役割を決める。
-  assert.match(model.tla, /W_addNote_insert ==\n {2}\\E u \\in Users, p_teamId \\in Ids :\n {4}LET s == p_teamId IN/);
+  // insert は値の範囲のフィールドで役割を決める。範囲は権限の確認の答えの val で受け取る。
+  assert.match(model.tla, /O_addNote\(u, p_teamId\) ==\n {2}LET r\d+ == H_assertCanEdit\(u, p_teamId\) IN IF ~r\d+\.ok THEN Deny ELSE Allow\(\[scope \|-> p_teamId\]\)/);
+  assert.match(model.tla, /W_addNote_insert ==\n {2}\\E u \\in Users, p_teamId \\in Ids :\n {4}LET s == O_addNote\(u, p_teamId\)\.val\.scope IN/);
+  // update と delete は書き込む行の id の集まりを val で受け取る。
+  assert.match(model.tla, /THEN Deny ELSE Allow\(\[rids \|-> \{p_id\}\]\)/);
+  assert.match(model.tla, /W_removeNote_delete ==[\s\S]*?\\E rid \\in O_removeNote\(u, p_teamId, p_id\)\.val\.rids :/);
   assert.match(model.tla, /Decision_edit\(u, s\) == F_canEdit\(F_teamAccess\(\[id \|-> u\], Get\(t_teams, s\), MemberRow\(u, s\)\)\)/);
   assert.match(model.tla, /Flip_members_canEdit ==/);
   assert.match(model.cfg, /INVARIANT WritesFollowRule\nINVARIANT RemovedMemberCannotWrite\nINVARIANT OwnerOnlyWrites\nINVARIANT DomainMatchesTable/);
@@ -305,7 +321,7 @@ test('FVSA: then の枝で return しない if と let と再帰とアロー関�
 
 test('FVSA: サーバー操作の最後の文が db への書き込みでなければ断る', () => {
   const operations = FVSA_OPERATIONS.replace('  await db.notes.insert({ teamId, body });\n', '  await db.notes.insert({ teamId, body });\n  console.log(body);\n');
-  assert.throws(() => generateAppModel({ srcDir: fvsaApp({ 'data/notes.operations.ts': operations }), expectation: FVSA_EXPECT }), /最後の文は await db/);
+  assert.throws(() => generateAppModel({ srcDir: fvsaApp({ 'data/notes.operations.ts': operations }), expectation: FVSA_EXPECT }), /最後の文は書き込みにする/);
 });
 
 test('FVSA: roles の役割が 4 つでなければ止める', () => {
@@ -417,9 +433,10 @@ export async function createTeam(memo) {
 
 test('FVSA: 範囲の根の表への insert は、作った人が持ち主になることを確かめる', () => {
   const model = generateAppModel({ srcDir: fvsaApp({ 'data/teams.operations.ts': CREATE_TEAM.replace('OWNER', 'user.id') }), expectation: FVSA_EXPECT });
-  assert.match(model.tla, /W_createTeam_insert ==[\s\S]*?role \|-> "owner", action \|-> "\(create\)",\n {16}rule \|-> \(\(\[id \|-> u\]\)\.id\) = u,/);
+  assert.match(model.tla, /O_createTeam\(u\) ==\n {2}Allow\(\[owner \|-> \(\[id \|-> u\]\)\.id\]\)/);
+  assert.match(model.tla, /W_createTeam_insert ==[\s\S]*?role \|-> "owner", action \|-> "\(create\)",\n {16}rule \|-> \(O_createTeam\(u\)\.val\.owner\) = u,/);
   const other = generateAppModel({ srcDir: fvsaApp({ 'data/teams.operations.ts': CREATE_TEAM.replace('OWNER', '"ann"') }), expectation: FVSA_EXPECT });
-  assert.match(other.tla, /rule \|-> \("ann"\) = u,/);
+  assert.match(other.tla, /Allow\(\[owner \|-> "ann"\]\)/);
   assert.throws(
     () => generateAppModel({ srcDir: fvsaApp({ 'data/teams.operations.ts': CREATE_TEAM.replace('ownerId: OWNER, ', '') }), expectation: FVSA_EXPECT }),
     /createTeam の insert に持ち主のフィールド ownerId が無い/,
@@ -432,4 +449,86 @@ test('FVSA: writes の "表.フィールド" は表の行いより優先する',
   assert.match(model.tla, /W_NoteEditor_body_1 ==[\s\S]*?action \|-> Action_notes_body/);
   assert.match(model.tla, /W_removeNote_delete ==[\s\S]*?action \|-> Action_notes,/);
   assert.throws(() => generateAppModel({ srcDir: fvsaApp(), expectation: { ...FVSA_EXPECT, writes: { ...FVSA_EXPECT.writes, 'notes.body': 'fly' } } }), /writes\.notes\.body は roles の行いの名前/);
+});
+
+// ---- 実アプリで生成器が止まった形 (formal/app/exprs) ----
+
+const EXPRS_SRC = path.join(REPO, 'formal', 'app', 'exprs', 'src');
+const EXPRS_EXPECT = readExpectation(path.join(REPO, 'formal', 'app', 'exprs.expect.json'));
+
+/** exprs のアプリのファイルの一部を置き換えた中身。置き換え元はちょうど 1 回出る。 */
+function exprsOverride(file: string, from: string, to: string): Record<string, string> {
+  const text = readFileSync(path.join(EXPRS_SRC, file), 'utf8');
+  assert.equal(text.split(from).length - 1, 1, from);
+  return { [file]: text.replace(from, to) };
+}
+
+test('exprs: find と ?? と includes と some を訳し、for の中の書き込みを行ごとの書き込みにする', () => {
+  const model = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT });
+  assert.deepEqual(model.covered.map((write) => `${write.component} ${write.table}.${write.field} <- ${write.guards.join(',')}`), [
+    'changeMemberRole memberships.(update) <- loadProjectContext',
+    'createTask tasks.(insert) <- assertCanEdit',
+    'deleteTask comments.(delete) <- assertCanEdit',
+    'deleteTask tasks.(delete) <- assertCanEdit',
+  ]);
+  // find は条件を満たす最初の要素。?? は左が Null なら右。
+  assert.match(model.tla, /F_parseMemberRole\(a_value\) ==\n {2}\(LET n\d+ == \(LET xs\d+ == <<"admin", "editor", "viewer">> p\d+\(x\d+\) == \(\(x\d+\) = \(a_value\)\) IN IF \\E i\d+ \\in DOMAIN xs\d+ : p\d+\(xs\d+\[i\d+\]\) THEN xs\d+\[CHOOSE i\d+ \\in DOMAIN xs\d+ : p\d+\(xs\d+\[i\d+\]\) \/\\ \\A j\d+ \\in DOMAIN xs\d+ : j\d+ < i\d+ => ~p\d+\(xs\d+\[j\d+\]\)\] ELSE Null\) IN IF n\d+ = Null THEN Null ELSE n\d+\)/);
+  assert.match(model.tla, /F_canEdit\(a_role\) ==\n {2}\(LET xs\d+ == <<"owner", "admin", "editor">> IN \\E i\d+ \\in DOMAIN xs\d+ : xs\d+\[i\d+\] = a_role\)/);
+  assert.match(model.tla, /F_canManageMembers\(a_role\) ==\n {2}\(LET xs\d+ == <<"owner", "admin">> p\d+\(x\d+\) == \(\(x\d+\) = \(a_role\)\) IN \\E i\d+/);
+  // for の中の delete は、権限の確認の後で読んだ行のどれでも消せる書き込みになる。
+  assert.match(model.tla, /O_deleteTask_1\(u, p_projectId, p_id\) ==[\s\S]*?LET v_comments_\d+ == \{t_comments\[j\] : j \\in \{k \\in DOMAIN t_comments : t_comments\[k\]\.taskId = p_id\}\} IN Allow\(\[rids \|-> \{\(x\d+\)\.id : x\d+ \\in v_comments_\d+\}\]\)/);
+  assert.match(model.tla, /W_deleteTask_delete_1 ==[\s\S]*?\\E rid \\in O_deleteTask_1\(u, p_projectId, p_id\)\.val\.rids :\n {9}\/\\ rid \\in DOMAIN t_comments/);
+  assert.match(model.tla, /W_deleteTask_delete_2 ==[\s\S]*?\\E rid \\in O_deleteTask_2\(u, p_projectId, p_id\)\.val\.rids :\n {9}\/\\ rid \\in DOMAIN t_tasks/);
+  // FormData の値は権限の判定に使わないので訳さない。その値で throw する入力の検査は対象外にして記録する。
+  assert.doesNotMatch(model.tla, /[pa]_form/);
+  assert.deepEqual(model.abstracted.map((line) => line.replace(/: if .*\(/, ' (')), [
+    'data/members.operations.ts:21:5 (条件を訳せないので throw しないとみなす)',
+    'data/tasks.operations.ts:22:5 (条件を訳せないので throw しないとみなす)',
+  ]);
+  assert.match(model.tla, /\\\* 検証の対象外にした文 \(入力の検査\):\n\\\* {3}data\/members\.operations\.ts:21:5: if \(role === null\)/);
+});
+
+test('exprs: 壊し方はどれも今のアプリにちょうど 1 回当たり、モデルを作れる', () => {
+  for (const variant of EXPRS_VARIANTS) {
+    const overrides = applyVariant(EXPRS_SRC, variant);
+    assert.ok(propertiesOf(EXPRS_EXPECT).includes(variant.invariant), variant.id);
+    const model = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides, only: [variant.invariant] });
+    assert.match(model.cfg, new RegExp(`INVARIANT ${variant.invariant}`), variant.id);
+  }
+});
+
+test('exprs: throw の条件は訳せる部分だけを Deny にし、訳せない部分は対象外にする', () => {
+  const overrides = exprsOverride('data/tasks.operations.ts', 'if (title.length === 0 || title.length > 200) {', 'if (title.length === 0 || projectId === "p2") {');
+  const model = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides });
+  assert.match(model.tla, /O_createTask\(u, p_projectId\) ==\n {2}LET r\d+ == H_assertCanEdit\(u, p_projectId\) IN IF ~r\d+\.ok THEN Deny ELSE IF \(\(\(p_projectId\) = \("p2"\)\)\) THEN Deny ELSE Allow/);
+  assert.ok(model.abstracted.some((line) => line.startsWith('data/tasks.operations.ts:22:5') && line.endsWith('(条件の訳せない部分では throw しないとみなす)')));
+});
+
+test('exprs: 訳せない式から作った値を権限の判定に使うと、使った場所と元の式を添えて止まる', () => {
+  const overrides = exprsOverride(
+    'data/tasks.operations.ts',
+    'export async function createTask(projectId: string, form: FormData): Promise<void> {\n  await db.transaction(async () => {\n',
+    'export async function createTask(form: FormData): Promise<void> {\n  await db.transaction(async () => {\n    const projectId = form.get("projectId");\n',
+  );
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides }), (error: unknown) =>
+    error instanceof UnsupportedError
+    && /data\/tasks\.operations\.ts:20:25: projectId を権限の判定に使っているが、この値は訳せない式から作られている。/.test(error.message)
+    && /サーバー操作の引数で受け取る/.test(error.message)
+    && /元の式: .*data\/tasks\.operations\.ts:19:23: 訳せない式。.*\[CallExpression\]: form\.get\("projectId"\)/.test(error.message));
+});
+
+test('exprs: forbidden() の条件が訳せなければ、対象外にせず場所を添えて止まる', () => {
+  const overrides = exprsOverride('data/tasks.operations.ts', 'if (task === null || !belongsTo(task, projectId)) {', 'if (task === null || task.title.length === 0) {');
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides }), (error: unknown) =>
+    error instanceof UnsupportedError && /data\/tasks\.operations\.ts:\d+:\d+: フィールドを読めない値 .*文字列や配列の length は訳さない.*\[PropertyAccessExpression\]: task\.title\.length/.test(error.message));
+});
+
+test('exprs: Promise.all や map の中の書き込みは、書ける形を添えて止まる', () => {
+  const overrides = exprsOverride(
+    'data/tasks.operations.ts',
+    '    for (const comment of comments) {\n      await db.comments.delete(comment.id);\n    }\n',
+    '    await Promise.all(comments.map((comment) => db.comments.delete(comment.id)));\n',
+  );
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides }), (error: unknown) =>
+    error instanceof UnsupportedError && /data\/tasks\.operations\.ts:\d+:\d+: 書き込みは .*for \(const x of 行\) \{ await db\.<表>\.update\/delete\(x\.id \.\.\.\) \}.*\[CallExpression\]: db\.comments\.delete\(comment\.id\)/.test(error.message));
 });
