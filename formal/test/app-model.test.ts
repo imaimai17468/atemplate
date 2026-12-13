@@ -308,7 +308,7 @@ test('FVSA: 訳せない純粋関数の文は場所と形の名前を添えて�
 
 test('FVSA: then の枝で return しない if と let と再帰とアロー関数は断る', () => {
   const cases: [string, RegExp][] = [
-    [FVSA_DOMAIN.replace('if (member === null) return "none";', 'if (member === null) { const x = 1; }'), /then の枝で必ず return する/],
+    [FVSA_DOMAIN.replace('if (member === null) return "none";', 'if (member === null) { const x = 1; }'), /then の枝で必ず return か throw する/],
     [FVSA_DOMAIN.replace('export function canEdit(access) {\n  return', 'export function canEdit(access) {\n  let ok = true;\n  return'), /let と var は訳さない/],
     [FVSA_DOMAIN.replace('return access === "write";', 'return canEdit(access);'), /再帰する関数は訳さない/],
     [FVSA_DOMAIN.replace('export function canEdit(access) {\n  return access === "write";\n}', 'export const canEdit = (access) => access === "write";'), /canEdit は関数宣言ではない/],
@@ -463,27 +463,39 @@ function exprsOverride(file: string, from: string, to: string): Record<string, s
   return { [file]: text.replace(from, to) };
 }
 
-test('exprs: find と ?? と includes と some を訳し、for の中の書き込みを行ごとの書き込みにする', () => {
+test('exprs: find と ?? と includes を訳し、for と Promise.all(map) の中の書き込みを行ごとの書き込みにする', () => {
   const model = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT });
   assert.deepEqual(model.covered.map((write) => `${write.component} ${write.table}.${write.field} <- ${write.guards.join(',')}`), [
     'changeMemberRole memberships.(update) <- loadProjectContext',
     'createTask tasks.(insert) <- assertCanEdit',
     'deleteTask comments.(delete) <- assertCanEdit',
     'deleteTask tasks.(delete) <- assertCanEdit',
+    'clearComments comments.(delete) <- assertCanEdit',
   ]);
   // find は条件を満たす最初の要素。?? は左が Null なら右。
   assert.match(model.tla, /F_parseMemberRole\(a_value\) ==\n {2}\(LET n\d+ == \(LET xs\d+ == <<"admin", "editor", "viewer">> p\d+\(x\d+\) == \(\(x\d+\) = \(a_value\)\) IN IF \\E i\d+ \\in DOMAIN xs\d+ : p\d+\(xs\d+\[i\d+\]\) THEN xs\d+\[CHOOSE i\d+ \\in DOMAIN xs\d+ : p\d+\(xs\d+\[i\d+\]\) \/\\ \\A j\d+ \\in DOMAIN xs\d+ : j\d+ < i\d+ => ~p\d+\(xs\d+\[j\d+\]\)\] ELSE Null\) IN IF n\d+ = Null THEN Null ELSE n\d+\)/);
   assert.match(model.tla, /F_canEdit\(a_role\) ==\n {2}\(LET xs\d+ == <<"owner", "admin", "editor">> IN \\E i\d+ \\in DOMAIN xs\d+ : xs\d+\[i\d+\] = a_role\)/);
-  assert.match(model.tla, /F_canManageMembers\(a_role\) ==\n {2}\(LET xs\d+ == <<"owner", "admin">> p\d+\(x\d+\) == \(\(x\d+\) = \(a_role\)\) IN \\E i\d+/);
+  // 大小の比べは int どうしで訳す。.length は集合の大きさ。
+  assert.match(model.tla, /F_canManageMembers\(a_role\) ==\n {2}\(\(F_rank\(a_role\)\) > \(F_rank\("editor"\)\)\)/);
+  assert.match(model.tla, /O_clearComments\(u, p_projectId, p_taskId\) ==[\s\S]*?IF \(\(Cardinality\(v_tasks_\d+\)\) = \(0\)\) THEN Deny/);
+  // const [a, b] = await Promise.all([...]) は要素を順に待つのと同じ。
+  assert.match(model.tla, /H_loadProjectContext\(a_projectId, a_userId\) ==\n {2}LET v_project_\d+ == Get\(t_projects, a_projectId\) IN LET v_memberships_\d+ == \{t_memberships\[j\] : j \\in \{k \\in DOMAIN t_memberships : t_memberships\[k\]\.projectId = a_projectId \/\\ t_memberships\[k\]\.userId = a_userId\}\} IN IF/);
+  // 純粋関数の throw は Thrown。呼ぶ側の文で確かめて Deny にする。
+  assert.match(model.tla, /^CONSTANT Null, Thrown$/m);
+  assert.match(model.cfg, /^CONSTANT Thrown = Thrown$/m);
+  assert.match(model.tla, /F_assertEditable\(a_role\) ==\n {2}\(IF ~\(F_canEdit\(a_role\)\) THEN Thrown ELSE Null\)/);
+  assert.match(model.tla, /LET (t\d+) == F_assertEditable\(F_projectRole\([^\n]*\) IN IF \1 = Thrown THEN Deny ELSE Allow\(Null\)/);
   // for の中の delete は、権限の確認の後で読んだ行のどれでも消せる書き込みになる。
   assert.match(model.tla, /O_deleteTask_1\(u, p_projectId, p_id\) ==[\s\S]*?LET v_comments_\d+ == \{t_comments\[j\] : j \\in \{k \\in DOMAIN t_comments : t_comments\[k\]\.taskId = p_id\}\} IN Allow\(\[rids \|-> \{\(x\d+\)\.id : x\d+ \\in v_comments_\d+\}\]\)/);
   assert.match(model.tla, /W_deleteTask_delete_1 ==[\s\S]*?\\E rid \\in O_deleteTask_1\(u, p_projectId, p_id\)\.val\.rids :\n {9}\/\\ rid \\in DOMAIN t_comments/);
+  assert.match(model.tla, /O_clearComments\(u, p_projectId, p_taskId\) ==[\s\S]*?Allow\(\[rids \|-> \{\(x\d+\)\.id : x\d+ \\in v_comments_\d+\}\]\)/);
+  assert.match(model.tla, /\\\* data\/tasks\.operations\.ts:55 clearComments が comments に delete する \(map で comment ごとに\)/);
   assert.match(model.tla, /W_deleteTask_delete_2 ==[\s\S]*?\\E rid \\in O_deleteTask_2\(u, p_projectId, p_id\)\.val\.rids :\n {9}\/\\ rid \\in DOMAIN t_tasks/);
   // FormData の値は権限の判定に使わないので訳さない。その値で throw する入力の検査は対象外にして記録する。
   assert.doesNotMatch(model.tla, /[pa]_form/);
   assert.deepEqual(model.abstracted.map((line) => line.replace(/: if .*\(/, ' (')), [
     'data/members.operations.ts:21:5 (条件を訳せないので throw しないとみなす)',
-    'data/tasks.operations.ts:22:5 (条件を訳せないので throw しないとみなす)',
+    'data/tasks.operations.ts:23:5 (条件を訳せないので throw しないとみなす)',
   ]);
   assert.match(model.tla, /\\\* 検証の対象外にした文 \(入力の検査\):\n\\\* {3}data\/members\.operations\.ts:21:5: if \(role === null\)/);
 });
@@ -501,7 +513,7 @@ test('exprs: throw の条件は訳せる部分だけを Deny にし、訳せな�
   const overrides = exprsOverride('data/tasks.operations.ts', 'if (title.length === 0 || title.length > 200) {', 'if (title.length === 0 || projectId === "p2") {');
   const model = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides });
   assert.match(model.tla, /O_createTask\(u, p_projectId\) ==\n {2}LET r\d+ == H_assertCanEdit\(u, p_projectId\) IN IF ~r\d+\.ok THEN Deny ELSE IF \(\(\(p_projectId\) = \("p2"\)\)\) THEN Deny ELSE Allow/);
-  assert.ok(model.abstracted.some((line) => line.startsWith('data/tasks.operations.ts:22:5') && line.endsWith('(条件の訳せない部分では throw しないとみなす)')));
+  assert.ok(model.abstracted.some((line) => line.startsWith('data/tasks.operations.ts:23:5') && line.endsWith('(条件の訳せない部分では throw しないとみなす)')));
 });
 
 test('exprs: 訳せない式から作った値を権限の判定に使うと、使った場所と元の式を添えて止まる', () => {
@@ -512,23 +524,80 @@ test('exprs: 訳せない式から作った値を権限の判定に使うと、�
   );
   assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides }), (error: unknown) =>
     error instanceof UnsupportedError
-    && /data\/tasks\.operations\.ts:20:25: projectId を権限の判定に使っているが、この値は訳せない式から作られている。/.test(error.message)
+    && /data\/tasks\.operations\.ts:21:25: projectId を権限の判定に使っているが、この値は訳せない式から作られている。/.test(error.message)
     && /サーバー操作の引数で受け取る/.test(error.message)
-    && /元の式: .*data\/tasks\.operations\.ts:19:23: 訳せない式。.*\[CallExpression\]: form\.get\("projectId"\)/.test(error.message));
+    && /元の式: .*data\/tasks\.operations\.ts:20:23: 訳せない式。.*\[CallExpression\]: form\.get\("projectId"\)/.test(error.message));
 });
 
 test('exprs: forbidden() の条件が訳せなければ、対象外にせず場所を添えて止まる', () => {
   const overrides = exprsOverride('data/tasks.operations.ts', 'if (task === null || !belongsTo(task, projectId)) {', 'if (task === null || task.title.length === 0) {');
   assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides }), (error: unknown) =>
-    error instanceof UnsupportedError && /data\/tasks\.operations\.ts:\d+:\d+: フィールドを読めない値 .*文字列や配列の length は訳さない.*\[PropertyAccessExpression\]: task\.title\.length/.test(error.message));
+    error instanceof UnsupportedError && /data\/tasks\.operations\.ts:\d+:\d+: 文字列の length は訳さない .*\[PropertyAccessExpression\]: task\.title\.length/.test(error.message));
 });
 
-test('exprs: Promise.all や map の中の書き込みは、書ける形を添えて止まる', () => {
-  const overrides = exprsOverride(
+test('exprs: Promise.all の配列の literal の書き込みはそれぞれ書き込みにする。await の無い map や forEach の中の書き込みは、書ける形を添えて止まる', () => {
+  const parallel = exprsOverride(
     'data/tasks.operations.ts',
-    '    for (const comment of comments) {\n      await db.comments.delete(comment.id);\n    }\n',
-    '    await Promise.all(comments.map((comment) => db.comments.delete(comment.id)));\n',
+    '    for (const comment of comments) {\n      await db.comments.delete(comment.id);\n    }\n    await db.tasks.delete(id);\n',
+    '    await Promise.all([db.tasks.delete(id), comments.map(async (comment) => {\n      await db.comments.delete(comment.id);\n    })]);\n',
   );
-  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides }), (error: unknown) =>
-    error instanceof UnsupportedError && /data\/tasks\.operations\.ts:\d+:\d+: 書き込みは .*for \(const x of 行\) \{ await db\.<表>\.update\/delete\(x\.id \.\.\.\) \}.*\[CallExpression\]: db\.comments\.delete\(comment\.id\)/.test(error.message));
+  const model = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: parallel });
+  assert.deepEqual(model.covered.filter((write) => write.component === 'deleteTask').map((write) => `${write.line} ${write.table}.${write.field}`), ['39 tasks.(delete)', '40 comments.(delete)']);
+  assert.match(model.tla, /O_deleteTask_2\(u, p_projectId, p_id\) ==[\s\S]*?Allow\(\[rids \|-> \{\(x\d+\)\.id : x\d+ \\in v_comments_\d+\}\]\)/);
+  for (const shape of ['comments.map((comment) => db.comments.delete(comment.id));', 'comments.forEach(async (comment) => {\n      await db.comments.delete(comment.id);\n    });']) {
+    const overrides = exprsOverride('data/tasks.operations.ts', '    await Promise.all(comments.map((comment) => db.comments.delete(comment.id)));\n', `    ${shape}\n    await db.tasks.delete(taskId);\n`);
+    assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides }), (error: unknown) =>
+      error instanceof UnsupportedError && /data\/tasks\.operations\.ts:\d+:\d+: 書き込みは .*await Promise\.all\(行\.map\(\(x\) => db\.<表>\.update\/delete\(x\.id \.\.\.\)\)\).*\[CallExpression\]: db\.comments\.delete\(comment\.id\)/.test(error.message), shape);
+  }
+  const mixed = exprsOverride('data/tasks.operations.ts', 'await Promise.all(comments.map((comment) => db.comments.delete(comment.id)));', 'await Promise.all([assertCanEdit(projectId), db.tasks.delete(taskId)]);');
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: mixed }), (error: unknown) =>
+    error instanceof UnsupportedError && /Promise\.all の中に書き込みと書き込みでないものを混ぜない.*\[CallExpression\]: assertCanEdit\(projectId\)/.test(error.message));
+  const insert = exprsOverride('data/tasks.operations.ts', 'comments.map((comment) => db.comments.delete(comment.id))', 'comments.map((comment) => db.comments.insert({ projectId, taskId, body: comment.body }))');
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: insert }), (error: unknown) =>
+    error instanceof UnsupportedError && /map の中の insert は訳さない/.test(error.message));
+});
+
+test('exprs: Promise.all の要素は結ばなくても権限の確認として訳す。[x] は findMany の先頭。答えの配列を名前で受けたら訳さない値にする', () => {
+  const nested = exprsOverride(
+    'data/access.ts',
+    '  const [project, memberships] = await Promise.all([\n    db.projects.get(projectId),\n    db.memberships.findMany({ where: { projectId, userId } }),\n  ]);\n  if (project === null) {\n    return null;\n  }\n  const membership = memberships[0];\n',
+    '  const [project, [membership]] = await Promise.all([\n    db.projects.get(projectId),\n    db.memberships.findMany({ where: { projectId, userId } }),\n  ]);\n  if (project === null) {\n    return null;\n  }\n',
+  );
+  const model = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: nested });
+  assert.match(model.tla, /LET v_membership_\d+ == First\(\{t_memberships\[j\]/);
+  const unbound = exprsOverride('data/tasks.operations.ts', '    await assertCanEdit(projectId);\n    const tasks =', '    const [, tasks] = await Promise.all([assertCanEdit(projectId), db.tasks.findMany({ where: { id: taskId, projectId } })]);\n    const unused =');
+  const withGuard = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: { ...unbound } });
+  assert.match(withGuard.tla, /O_clearComments\(u, p_projectId, p_taskId\) ==\n {2}LET r\d+ == H_assertCanEdit\(u, p_projectId\) IN IF ~r\d+\.ok THEN Deny ELSE LET v_tasks_\d+ ==/);
+  const whole = exprsOverride('data/access.ts', 'const [project, memberships] = await Promise.all([', 'const both = await Promise.all([');
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: whole }), (error: unknown) =>
+    error instanceof UnsupportedError && /project を権限の判定に使っているが/.test(error.message) === false && /Promise\.all の答えの配列は訳さない|知らない名前/.test(error.message));
+  const mapped = exprsOverride('data/access.ts', '  const [project, memberships] = await Promise.all([\n    db.projects.get(projectId),\n    db.memberships.findMany({ where: { projectId, userId } }),\n  ]);', '  const [project, memberships] = await Promise.all([projectId].map((id) => db.projects.get(id)));');
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: mapped }), (error: unknown) =>
+    error instanceof UnsupportedError && /data\/access\.ts:\d+:\d+: 権限の確認で Promise\.all を使うときは配列の literal を渡す/.test(error.message));
+});
+
+test('exprs: throw しうる純粋関数を式の中で呼ぶと止まる。引数を訳せなければ throw しないとみなして記録する', () => {
+  const nested = exprsOverride('data/tasks.operations.ts', '  assertEditable(projectRole(user, context.project, context.membership));', '  if (assertEditable(projectRole(user, context.project, context.membership)) === null) {\n    forbidden();\n  }');
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: nested }), (error: unknown) =>
+    error instanceof UnsupportedError && /data\/tasks\.operations\.ts:\d+:\d+: assertEditable は throw しうる。throw しうる純粋関数は文の頭で呼ぶ/.test(error.message));
+  const opaqueArg = exprsOverride('data/members.operations.ts', '    const role = parseMemberRole(form.get("role"));', '    assertEditable(parseMemberRole(form.get("role")));\n    const role = parseMemberRole(form.get("role"));');
+  const withImport = (opaqueArg['data/members.operations.ts'] as string).replace('import { belongsTo,', 'import { assertEditable, belongsTo,');
+  const model = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: { 'data/members.operations.ts': withImport } });
+  assert.ok(model.abstracted.some((line) => line.startsWith('data/members.operations.ts:20:5: assertEditable(parseMemberRole(form.get("role")))') && line.endsWith('(訳せない式の中の、throw しうる関数の呼び出しは throw しないとみなす)')), model.abstracted.join('\n'));
+  // 純粋関数の中の const と return でも Thrown を返す。async の return でも確かめる。
+  const chained = exprsOverride('domain/authz.ts', 'export function canManageMembers(role: Role | null): boolean {\n  return rank(role) > rank("editor");\n}', 'export function editableRole(role: Role | null): Role | null {\n  assertEditable(role);\n  const checked = role;\n  return checked;\n}\n\nexport function canManageMembers(role: Role | null): boolean {\n  return rank(role) > rank("editor");\n}');
+  const viaReturn = exprsOverride('data/tasks.operations.ts', '  assertEditable(projectRole(user, context.project, context.membership));', '  return editableRole(projectRole(user, context.project, context.membership));');
+  const returned = generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: { ...chained, ...viaReturn, 'data/tasks.operations.ts': (viaReturn['data/tasks.operations.ts'] as string).replace('import { assertEditable,', 'import { assertEditable, editableRole,') } });
+  assert.match(returned.tla, /F_editableRole\(a_role\) ==\n {2}\(LET (t\d+) == F_assertEditable\(a_role\) IN IF \1 = Thrown THEN Thrown ELSE \(LET v_checked_\d+ == a_role IN v_checked_\d+\)\)/);
+  assert.match(returned.tla, /LET (t\d+) == F_editableRole\(F_projectRole\([^\n]*\) IN IF \1 = Thrown THEN Deny ELSE Allow\(\1\)/);
+});
+
+test('exprs: 大小の比べは数どうしだけ訳し、文字列の比べと文字列の length は止まる', () => {
+  const strings = exprsOverride('domain/authz.ts', 'return rank(role) > rank("editor");', 'return role > "editor";');
+  assert.throws(() => generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: strings }), (error: unknown) =>
+    error instanceof UnsupportedError && /domain\/authz\.ts:\d+:\d+: 大小の比べと \+ - は数どうしだけ訳す .*今は value と value.*\[BinaryExpression\]: role > "editor"/.test(error.message));
+  const arithmetic = exprsOverride('domain/authz.ts', 'return rank(role) > rank("editor");', 'return rank(role) - 1 >= rank("editor");');
+  assert.match(generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: arithmetic }).tla, /\(\(\(\(F_rank\(a_role\)\) - \(1\)\)\) >= \(F_rank\("editor"\)\)\)/);
+  const listLength = exprsOverride('domain/authz.ts', 'return rank(role) > rank("editor");', 'return rank(role) > MEMBER_ROLES.length - 1;');
+  assert.match(generateAppModel({ srcDir: EXPRS_SRC, expectation: EXPRS_EXPECT, overrides: listLength }).tla, /\(\(F_rank\(a_role\)\) > \(\(\(Cardinality\(DOMAIN <<"admin", "editor", "viewer">>\)\) - \(1\)\)\)\)/);
 });

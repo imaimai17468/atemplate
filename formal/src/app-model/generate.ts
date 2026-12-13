@@ -296,7 +296,7 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
             const id = write.id as ts.Expression;
             if (write.loop === null) return { code: `[rids |-> {${translateExpression(id, scope, context).code}}]`, type: VALUE };
             const rows = translateExpression(write.loop.rows, scope, context);
-            if (rows.type.kind !== 'rows') unsupported(write.loop.rows, 'for で回すのは await db.<表>.findMany(...) の答えだけ');
+            if (rows.type.kind !== 'rows') unsupported(write.loop.rows, `${write.loop.via} で回すのは await db.<表>.findMany(...) の答えだけ`);
             const row = `x${context.counter.value += 1}`;
             const inner: Scope = { ...scope, vars: new Map(scope.vars).set(write.loop.name, { code: row, type: { kind: 'row', table: rows.type.table } }) };
             return { code: `[rids |-> {${translateExpression(id, inner, context).code} : ${row} \\in ${rows.code}}]`, type: VALUE };
@@ -311,7 +311,7 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
           const call = `${guardName}(${params.join(', ')})`;
           writes.push({
             name: `W_${safeName(operation.name)}_${write.method}${suffix}`,
-            comment: `${relative}:${write.line} ${operation.name} が ${write.table} に ${write.method} する${write.loop === null ? '' : ` (for で ${write.loop.name} ごとに)`}`,
+            comment: `${relative}:${write.line} ${operation.name} が ${write.table} に ${write.method} する${write.loop === null ? '' : ` (${write.loop.via} で ${write.loop.name} ごとに)`}`,
             params: used,
             guard: `${call}.ok /\\ ${call}.val # Null`,
             table: write.table,
@@ -549,7 +549,8 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
     ...(abstracted.length === 0 ? [] : [`\\* 検証の対象外にした文 (入力の検査):`, ...abstracted.map((line) => `\\*   ${line}`)]),
     `EXTENDS Integers, FiniteSets, TLC`,
     ``,
-    `CONSTANT Null`,
+    `CONSTANT Null${context.usesThrown ? ', Thrown' : ''}`,
+    ...(context.usesThrown ? [`\\* Thrown: 純粋関数が throw したことを表す値`] : []),
     ``,
     `Users == {${[...users].sort().map(tlaString).join(', ')}}`,
     `\\* props に入りうる id: seed のすべての行の id`,
@@ -597,6 +598,7 @@ export function generateAppModel(input: GenerateInput): GeneratedModel {
     `\\* atemplate-formal の生成器が書いた。`,
     `SPECIFICATION Spec`,
     `CONSTANT Null = Null`,
+    ...(context.usesThrown ? ['CONSTANT Thrown = Thrown'] : []),
     ...only.map((property) => `INVARIANT ${property}`),
     ``,
   ].join('\n');

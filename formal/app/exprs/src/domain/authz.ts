@@ -24,8 +24,29 @@ export function canEdit(role: Role | null): boolean {
   return ["owner", "admin", "editor"].includes(role);
 }
 
+/** 役割の強さ。強いほどできることが多い。 */
+export function rank(role: Role | null): number {
+  if (role === "owner") {
+    return 4;
+  }
+  if (role === "admin") {
+    return 3;
+  }
+  if (role === "editor") {
+    return 2;
+  }
+  return role === "viewer" ? 1 : 0;
+}
+
 export function canManageMembers(role: Role | null): boolean {
-  return ["owner", "admin"].some((each) => each === role);
+  return rank(role) > rank("editor");
+}
+
+/** 編集できない役割なら例外を投げる。 */
+export function assertEditable(role: Role | null): void {
+  if (!canEdit(role)) {
+    throw new Error("この役割では編集できない");
+  }
 }
 
 export function belongsTo(row: { readonly projectId: string }, projectId: string): boolean {

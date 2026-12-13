@@ -14,7 +14,7 @@ import path from 'node:path';
 
 import ts from 'typescript';
 
-import { type FunctionDecl, type Schema, unsupported, UnsupportedError } from './translate.ts';
+import { type FunctionDecl, promiseAllArgument, type Schema, unsupported, UnsupportedError } from './translate.ts';
 
 export type Seed = ReadonlyMap<string, ReadonlyMap<string, Readonly<Record<string, string | boolean | number>>>>;
 
@@ -387,8 +387,8 @@ export interface OperationWrite {
   readonly id: ts.Expression | null;
   /** insert の値。update の値は権限に関わらないので読まない。 */
   readonly values: ts.ObjectLiteralExpression | null;
-  /** for (const <name> of <rows>) の中の書き込みなら、その名前と行の式。 */
-  readonly loop: { readonly name: string; readonly rows: ts.Expression } | null;
+  /** for (const <name> of <rows>) か <rows>.map((<name>) => ...) の中の書き込みなら、その名前と行の式。 */
+  readonly loop: { readonly name: string; readonly rows: ts.Expression; readonly via: 'for' | 'map' } | null;
 }
 
 /** サーバー操作: 'use server' のファイルの export された async 関数。 */
@@ -428,30 +428,96 @@ function dbWrite(call: ts.CallExpression): { table: string; method: OperationWri
   return method === undefined ? null : { table: callee.expression.name.text, method };
 }
 
+type WriteCall = { call: ts.CallExpression; table: string; method: OperationWrite['method'] };
+
 /** await db.<表>.insert/update/delete(...) の文なら呼び出しと表とメソッド。 */
-function writeStatement(statement: ts.Statement): { call: ts.CallExpression; table: string; method: OperationWrite['method'] } | null {
+function writeStatement(statement: ts.Statement): WriteCall | null {
   const call = awaitedCall(statement);
   const write = call === null ? null : dbWrite(call);
   return call === null || write === null ? null : { call, ...write };
 }
 
+/** db.<表>.<書き込み>(...) (await は有っても無くてもよい) なら呼び出しと表とメソッド。 */
+function writeExpression(node: ts.Expression): WriteCall | null {
+  let expression = node;
+  while (ts.isParenthesizedExpression(expression) || ts.isAwaitExpression(expression)) expression = expression.expression;
+  const write = ts.isCallExpression(expression) ? dbWrite(expression) : null;
+  return write === null ? null : { call: expression as ts.CallExpression, ...write };
+}
+
+/** 1 つの書き込み。loop は行ごとの書き込みのときの名前と行。 */
+interface FoundWrite {
+  readonly write: WriteCall;
+  readonly loop: OperationWrite['loop'];
+}
+
 /** for (const x of rows) { await db.<表>.<書き込み>(...) } なら名前と行の式と中の書き込み。 */
-function loopWrite(statement: ts.Statement): { name: string; rows: ts.Expression; write: NonNullable<ReturnType<typeof writeStatement>> } | null {
+function loopWrite(statement: ts.Statement): FoundWrite | null {
   if (!ts.isForOfStatement(statement) || statement.awaitModifier !== undefined || !ts.isVariableDeclarationList(statement.initializer)) return null;
   const [declaration] = statement.initializer.declarations;
   if (statement.initializer.declarations.length !== 1 || declaration === undefined || !ts.isIdentifier(declaration.name)) return null;
   const body = ts.isBlock(statement.statement) ? statement.statement.statements : [statement.statement];
   const [only] = body;
   const write = body.length === 1 && only !== undefined ? writeStatement(only) : null;
-  return write === null ? null : { name: declaration.name.text, rows: statement.expression, write };
+  return write === null ? null : { write, loop: { name: declaration.name.text, rows: statement.expression, via: 'for' } };
 }
 
-const WRITE_SHAPES = '書き込みは await db.<表>.insert/update/delete(...) の文か、for (const x of 行) { await db.<表>.update/delete(x.id ...) } で書く (1 文だけの for。Promise.all や map の中の書き込みは訳さない)';
+/**
+ * rows.map((x) => db.<表>.<書き込み>(...)) なら名前と行の式と中の書き込み。
+ * 関数は (x) => 書き込み、async (x) => await 書き込み、{ return 書き込み; }、{ await 書き込み; } のどれか。
+ */
+function mapWrite(node: ts.Expression): FoundWrite | null {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'map') return null;
+  const [fn] = node.arguments;
+  if (node.arguments.length !== 1 || fn === undefined || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null;
+  const [param] = fn.parameters;
+  if (fn.parameters.length !== 1 || param === undefined || !ts.isIdentifier(param.name)) return null;
+  let write: WriteCall | null = null;
+  if (!ts.isBlock(fn.body)) write = writeExpression(fn.body);
+  else if (fn.body.statements.length === 1) {
+    const [only] = fn.body.statements;
+    if (only !== undefined && ts.isReturnStatement(only) && only.expression !== undefined) write = writeExpression(only.expression);
+    else if (only !== undefined) write = writeStatement(only);
+  }
+  return write === null ? null : { write, loop: { name: param.name.text, rows: node.expression.expression, via: 'map' } };
+}
+
+/**
+ * await Promise.all(...) の中の書き込み。Promise.all でなければ null。
+ * 引数は rows.map(...) か、要素が書き込みか rows.map(...) の配列の literal。
+ * 書き込みは並んで動くが、モデルの書き込みは 1 つずつ確かめるので、順に書くのと同じに訳す。
+ * 書き込みでないものを混ぜていれば断る (どれが権限の確認でどれが書き込みかを分けられない)。
+ */
+function parallelWrites(statement: ts.Statement): FoundWrite[] | null {
+  if (!ts.isExpressionStatement(statement)) return null;
+  const arg = promiseAllArgument(statement.expression);
+  if (arg === null) return null;
+  const items = ts.isArrayLiteralExpression(arg) ? [...arg.elements] : [arg];
+  const found = items.map((item) => (ts.isSpreadElement(item) ? null : mapWrite(item) ?? (() => {
+    const write = writeExpression(item);
+    return write === null ? null : { write, loop: null };
+  })()));
+  if (found.every((each) => each === null)) return null;
+  const other = items.find((_, position) => found[position] === null);
+  if (other !== undefined) unsupported(other, `Promise.all の中に書き込みと書き込みでないものを混ぜない。${WRITE_SHAPES}`);
+  return found as FoundWrite[];
+}
+
+/** 文の中の書き込み。書き込みの文でなければ null。 */
+function writesOf(statement: ts.Statement): FoundWrite[] | null {
+  const loop = loopWrite(statement);
+  if (loop !== null) return [loop];
+  const write = writeStatement(statement);
+  if (write !== null) return [{ write, loop: null }];
+  return parallelWrites(statement);
+}
+
+const WRITE_SHAPES = '書き込みは await db.<表>.insert/update/delete(...) の文、for (const x of 行) { await db.<表>.update/delete(x.id ...) }、await Promise.all(行.map((x) => db.<表>.update/delete(x.id ...)))、await Promise.all([db.<表>.<書き込み>(...), ...]) のどれかで書く (for と map の中は 1 つの書き込みだけ。await の無い map や forEach の中の書き込みは訳さない)';
 
 /**
  * 'use server' のファイルからサーバー操作を読む。'use server' で始まらなければ空。
  * 本体は「権限の確認の文と書き込みの文。最後の文は書き込み」の形だけを読む。
- * 書き込みは本体の文か、本体の 1 文だけの for...of の中に置く。それより前の書き込みでない文をその書き込みの権限の確認とする。
+ * 書き込みは本体の文か、本体の 1 文だけの for...of の中か、本体の await Promise.all(...) の中に置く (WRITE_SHAPES)。それより前の書き込みでない文をその書き込みの権限の確認とする。
  * await db.transaction(async () => { ... }) の 1 文で包んであればその中を読む。ほかの形は断る。
  */
 export function readOperations(file: string, source: ts.SourceFile = parse(file)): Operation[] {
@@ -472,47 +538,50 @@ export function readOperations(file: string, source: ts.SourceFile = parse(file)
       body = callback.body.statements;
     }
     const last = body.at(-1);
-    if (last === undefined || (writeStatement(last) === null && loopWrite(last) === null)) {
+    if (last === undefined || writesOf(last) === null) {
       unsupported(last ?? statement, `サーバー操作の最後の文は書き込みにする。${WRITE_SHAPES}`);
     }
     const writes: OperationWrite[] = [];
     const guard: ts.Statement[] = [];
     for (const inner of body) {
-      const loop = loopWrite(inner);
-      const write = loop?.write ?? writeStatement(inner);
-      if (write === null) {
-        let found: ts.Node | null = null;
+      const found = writesOf(inner);
+      if (found === null) {
+        let nested: ts.Node | null = null;
         const visit = (node: ts.Node): void => {
-          if (found === null && ts.isCallExpression(node) && (dbWrite(node) !== null || isTransaction(node))) found = node;
+          if (nested === null && ts.isCallExpression(node) && (dbWrite(node) !== null || isTransaction(node))) nested = node;
           else ts.forEachChild(node, visit);
         };
         visit(inner);
-        if (found !== null) unsupported(found, WRITE_SHAPES);
+        if (nested !== null) unsupported(nested, WRITE_SHAPES);
         guard.push(inner);
         continue;
       }
-      const { call, table, method } = write;
-      const [first, second] = call.arguments;
-      let id: ts.Expression | null = null;
-      let values: ts.Expression | null = null;
-      if (method === 'insert') {
-        values = first ?? null;
-        if (values === null || !ts.isObjectLiteralExpression(values)) unsupported(values ?? call, 'insert の値はオブジェクトの literal で書く (範囲のフィールドを読むため)');
-        if (loop !== null) unsupported(inner, 'for の中の insert は訳さない');
-      } else {
-        id = first ?? null;
-        if (id === null) unsupported(call, `${method} に id が無い`);
-        if (method === 'update' && second === undefined) unsupported(call, '書き込む値が無い');
+      // Promise.all の中の書き込みは要素ごとの行に置く。
+      const parallel = ts.isExpressionStatement(inner) && promiseAllArgument(inner.expression) !== null;
+      for (const { write, loop } of found) {
+        const { call, table, method } = write;
+        const [first, second] = call.arguments;
+        let id: ts.Expression | null = null;
+        let values: ts.Expression | null = null;
+        if (method === 'insert') {
+          values = first ?? null;
+          if (values === null || !ts.isObjectLiteralExpression(values)) unsupported(values ?? call, 'insert の値はオブジェクトの literal で書く (範囲のフィールドを読むため)');
+          if (loop !== null) unsupported(call, `${loop.via} の中の insert は訳さない (行ごとに範囲を読めない)`);
+        } else {
+          id = first ?? null;
+          if (id === null) unsupported(call, `${method} に id が無い`);
+          if (method === 'update' && second === undefined) unsupported(call, '書き込む値が無い');
+        }
+        writes.push({
+          line: line(parallel ? call : inner),
+          guard: [...guard],
+          table,
+          method,
+          id,
+          values: values as ts.ObjectLiteralExpression | null,
+          loop,
+        });
       }
-      writes.push({
-        line: line(inner),
-        guard: [...guard],
-        table,
-        method,
-        id,
-        values: values as ts.ObjectLiteralExpression | null,
-        loop: loop === null ? null : { name: loop.name, rows: loop.rows },
-      });
     }
     operations.push({ file, name: statement.name.text, params: functionParams(statement), writes });
   }
