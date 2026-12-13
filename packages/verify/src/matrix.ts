@@ -5,7 +5,7 @@
  * - 読めるかは `read` の要素が見えるかで決める。
  * - 書けるかは画面で書き、書ける人（observer）の開いたページに届くかで決める。
  * - 書けない人は observer の書き込みリクエストを自分のクッキーで送り直す。通れば穴。
- * - 読めない人は observer が書いた値が画面にも応答にも無いことを確かめる。
+ * - 読めない人は observer が書いた値が画面にも応答にも無いことを確かめる（fill のみ。select の値は一意でないので、要素が見えないことだけを確かめる）。
  */
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -13,8 +13,8 @@ import path from 'node:path';
 import type { Browser, Page, Request } from 'playwright-core';
 
 import { freshOperation } from './replay.ts';
-import { evidence, locate, openBrowser, openUser, perform, shows, waitShows, type UserSession } from './browser.ts';
-import type { Level, MatrixComponent, VerifyConfig } from './config.ts';
+import { evidence, locate, nextChoice, openBrowser, openUser, perform, shows, waitShows, waitValue, type UserSession } from './browser.ts';
+import type { Level, MatrixComponent, VerifyConfig, WriteStep } from './config.ts';
 
 export interface Cell {
   readonly component: string;
@@ -82,8 +82,26 @@ async function openPage(session: UserSession, url: string): Promise<Page> {
 }
 
 async function currentValue(page: Page, component: MatrixComponent): Promise<string | null> {
-  if (component.write?.action !== 'fill') return null;
-  return locate(page, component.write).inputValue();
+  if (component.write === null) return null;
+  return locate(page, component.write).first().inputValue();
+}
+
+/**
+ * 書く値と、届いたかを observer の画面で確かめる方法。
+ * fill は一意な文字列が画面に出るかで、select は observer の選択欄がその値になるかで確かめる。
+ */
+async function plan(
+  step: WriteStep,
+  page: Page,
+  observerPage: Page,
+  timeoutMs: number,
+): Promise<{ readonly value: string; readonly marker: string | null; readonly arrived: () => Promise<boolean> }> {
+  if (step.action === 'select') {
+    const value = await nextChoice(page, step);
+    return { value, marker: null, arrived: () => waitValue(observerPage, step, value, timeoutMs) };
+  }
+  const marker = token();
+  return { value: (step.value ?? '{value}').replaceAll('{value}', marker), marker, arrived: () => waitShows(observerPage, marker, timeoutMs) };
 }
 
 async function checkComponent(
@@ -116,12 +134,12 @@ async function checkComponent(
     const observer = await session(observerName);
     observerPage = await openPage(observer, component.path);
     original = await currentValue(observerPage, component);
-    observerToken = token();
-    const value = (component.write.value ?? '{value}').replaceAll('{value}', observerToken);
     const page = observerPage;
     const step = component.write;
-    writes = await captureWrites(page, () => perform(page, step, value), 500);
-    const arrived = await waitShows(observerPage, observerToken, component.timeoutMs);
+    const own = await plan(step, page, page, component.timeoutMs);
+    observerToken = own.marker;
+    writes = await captureWrites(page, () => perform(page, step, own.value), 500);
+    const arrived = await own.arrived();
     const notes = [arrived ? '自分の書き込みが確定した' : '自分の書き込みが確定しなかった', `書き込みリクエスト ${writes.length} 件を記録`];
     cells.push({ component: component.id, user: observerName, expected: 'write', observed: arrived ? 'write' : 'read', ok: arrived, notes });
     await proof.snapshot(observerPage, `observer-${observerName}`);
@@ -140,12 +158,11 @@ async function checkComponent(
       const writeHandle = locate(page, component.write).first();
       const usable = (await writeHandle.count()) > 0 && (await writeHandle.isEnabled());
       if (usable) {
-        const mine = token();
-        const value = (component.write.value ?? '{value}').replaceAll('{value}', mine);
-        await perform(page, component.write, value);
-        const landed = await waitShows(observerPage, mine, component.timeoutMs);
+        const mine = await plan(component.write, page, observerPage, component.timeoutMs);
+        await perform(page, component.write, mine.value);
+        const landed = await mine.arrived();
         if (landed) observed = 'write';
-        notes.push(landed ? `画面から書けた（${mine}）` : '画面の書き込みは確定しなかった');
+        notes.push(landed ? `画面から書けた（${mine.marker ?? mine.value}）` : '画面の書き込みは確定しなかった');
       } else {
         notes.push('書く要素が無いか使えない');
       }
@@ -162,7 +179,7 @@ async function checkComponent(
         const code = /"code":"([A-Z_]+)"/.exec(text)?.[1] ?? /"error":"([^"]{1,60})"/.exec(text)?.[1] ?? '理由不明';
         notes.push(`再送 ${response.status()} ${/"ok":true/.test(text) ? '受け付けた' : `断られた(${code})`}`);
       }
-      const landed = await waitShows(observerPage, replayToken, component.timeoutMs);
+      const landed = observerToken !== null && (await waitShows(observerPage, replayToken, component.timeoutMs));
       if (accepted || landed) {
         observed = 'write';
         notes.push(`再送で書き込めた（${replayToken}）`);
@@ -185,8 +202,11 @@ async function checkComponent(
 
   let restored = original === null;
   if (original !== null && observerPage !== null && component.write !== null) {
-    await locate(observerPage, component.write).fill(original);
-    restored = await waitShows(observerPage, original, component.timeoutMs);
+    await perform(observerPage, component.write, original);
+    restored =
+      component.write.action === 'select'
+        ? await waitValue(observerPage, component.write, original, component.timeoutMs)
+        : await waitShows(observerPage, original, component.timeoutMs);
   }
   for (const each of sessions.values()) await each.context.close();
   const result: ComponentResult = { id: component.id, ok: cells.every((cell) => cell.ok), cells, restored, evidence: proof.dir };
