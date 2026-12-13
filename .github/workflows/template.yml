@@ -107,6 +107,17 @@ jobs:
           git init -q --bare "$RUNNER_TEMP/remote.git"
           git -c user.name=ci -c user.email=ci@localhost commit -q --allow-empty -m "push の確認"
           if git push -q "$RUNNER_TEMP/remote.git" HEAD:refs/heads/main; then echo "記録が無いのに push できた"; exit 1; fi
+      # 権限の結果をモジュールの Map で使い回すと、bob の編集権限を外した後も bob の書き込みが通る。
+      # ソースを変えると reactive dev が生成物を書き換えるため、作業ツリーを確かめる段の後に置く。
+      - name: "壊した版で落ちる（two-users の revoke: 取り消した後も書き込みが通る）"
+        working-directory: ${{ env.APP }}
+        run: |
+          F=src/features/todos/todos.authz.ts
+          cp "$F" /tmp/todos-authz.ts
+          perl -0pi -e 's/export async function requireProjectAccess\(user: User, projectId: string\) \{\n/const remembered = new Map<string, { title: string; canEdit: boolean }>();\nexport async function requireProjectAccess(user: User, projectId: string) {\n  const hit = remembered.get(`\$\{user.id\}:\$\{projectId\}`);\n  if (hit !== undefined) return hit;\n  const access = await checkProjectAccess(user, projectId);\n  remembered.set(`\$\{user.id\}:\$\{projectId\}`, access);\n  return access;\n}\nasync function checkProjectAccess(user: User, projectId: string) {\n/' "$F"
+          if cmp -s "$F" /tmp/todos-authz.ts; then echo "壊す箇所が見つからない"; exit 1; fi
+          if pnpm atemplate verify two-users --only p1-todo-title --out .atemplate/evidence/revoke-broken; then echo "壊した版で通ってしまった"; exit 1; fi
+          cp /tmp/todos-authz.ts "$F"
       - if: always()
         uses: actions/upload-artifact@v7
         with:

@@ -25,6 +25,28 @@ export interface WriteStep extends Handle {
   readonly values?: readonly string[];
 }
 
+/** 権限を変える画面の操作。押す・入れる・選ぶ・チェックする。効き目は操作の後の検証で確かめる。 */
+export type StepAction = 'click' | 'fill' | 'select' | 'check' | 'uncheck';
+
+export interface Step extends Handle {
+  readonly action: StepAction;
+  /** fill で入れる文字列と、select で選ぶ選択肢の value。 */
+  readonly value?: string;
+}
+
+/**
+ * 開いているタブのまま、ある人の権限を取り消す。by が path の画面で steps を操作して取り消し、restore で戻す。
+ * to が denied なら、取り消した後の値は user のタブに届かず、書き込みも通らない。reader なら、値は届き続け、書き込みだけが通らない。
+ */
+export interface Revoke {
+  readonly user: string;
+  readonly by: string;
+  readonly to: 'denied' | 'reader';
+  readonly path: string;
+  readonly steps: readonly Step[];
+  readonly restore: readonly Step[];
+}
+
 export interface TwoUsersScenario {
   readonly id: string;
   readonly path: string;
@@ -33,6 +55,7 @@ export interface TwoUsersScenario {
   readonly denied: readonly string[];
   readonly write: WriteStep;
   readonly timeoutMs: number;
+  readonly revoke: Revoke | null;
 }
 
 export type Level = 'none' | 'read' | 'write';
@@ -116,6 +139,43 @@ export function writeStep(value: unknown, where: string): WriteStep {
   return { ...base, action: 'fill', value: fill };
 }
 
+const STEP_ACTIONS: readonly StepAction[] = ['click', 'fill', 'select', 'check', 'uncheck'];
+
+function steps(value: unknown, where: string): Step[] {
+  if (!Array.isArray(value) || value.length === 0) throw new ConfigError(`${where} に画面の操作を 1 つ以上書く`);
+  return value.map((item: unknown, index): Step => {
+    const at = `${where}[${index}]`;
+    const base = handle(item, at);
+    const json = item as Json;
+    const action = json.action ?? 'click';
+    if (!STEP_ACTIONS.includes(action as StepAction)) throw new ConfigError(`${at}.action は ${STEP_ACTIONS.join(' / ')} のどれか`);
+    if (action === 'fill' || action === 'select') return { ...base, action, value: typeof json.value === 'string' ? json.value : str(json.value, `${at}.value`) };
+    return { ...base, action: action as StepAction };
+  });
+}
+
+function revoke(value: unknown, where: string, scenario: { writers: readonly string[]; readers: readonly string[] }, users: Readonly<Record<string, UserAuth>>): Revoke {
+  if (!isObject(value)) throw new ConfigError(`${where} は { user, by, to, path, steps, restore } にする`);
+  const target = str(value.user, `${where}.user`);
+  const by = str(value.by, `${where}.by`);
+  for (const [name, field] of [[target, 'user'], [by, 'by']] as const) {
+    if (!(name in users)) throw new ConfigError(`${where}.${field} の ${name} が users に無い`);
+  }
+  if (target === by) throw new ConfigError(`${where}.by は取り消される人（${target}）と別の人にする`);
+  if (![...scenario.writers, ...scenario.readers].includes(target)) {
+    throw new ConfigError(`${where}.user は writers か readers の人にする。取り消す前に届いていたことを確かめてから取り消す`);
+  }
+  const to = value.to ?? 'denied';
+  if (to !== 'denied' && to !== 'reader') throw new ConfigError(`${where}.to は denied（何も届かない）か reader（読めるが書けない）`);
+  if (to === 'reader' && !scenario.writers.includes(target)) {
+    throw new ConfigError(`${where}.to が reader のときは user を writers に入れる。書けていたことを確かめてから書く権限を取り消す`);
+  }
+  if (!scenario.writers.some((name) => name !== target)) {
+    throw new ConfigError(`${where} は ${target} のほかに writers が 1 人以上要る。取り消した後に書いた値が届かないことを確かめるため`);
+  }
+  return { user: target, by, to, path: str(value.path, `${where}.path`), steps: steps(value.steps, `${where}.steps`), restore: steps(value.restore, `${where}.restore`) };
+}
+
 function user(value: unknown, where: string, base: string): UserAuth {
   if (!isObject(value)) throw new ConfigError(`${where} は { button } か { storageState } にする`);
   if (value.anonymous === true) return { kind: 'anonymous' };
@@ -158,6 +218,7 @@ export function parseConfig(json: unknown, file: string): VerifyConfig {
       denied,
       write,
       timeoutMs: typeof item.timeoutMs === 'number' ? item.timeoutMs : 15_000,
+      revoke: item.revoke === undefined ? null : revoke(item.revoke, `${where}.revoke`, { writers, readers }, users),
     };
   });
   const matrixList = json.matrix ?? [];

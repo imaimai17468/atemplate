@@ -25,6 +25,18 @@
         "name": "t1 のタイトル",
         "action": "fill",
         "value": "{value}"
+      },
+      "revoke": {
+        "user": "bob",
+        "by": "alice",
+        "to": "reader",
+        "path": "/projects/p1",
+        "steps": [
+          { "role": "checkbox", "name": "bob の編集権限", "action": "uncheck" }
+        ],
+        "restore": [
+          { "role": "checkbox", "name": "bob の編集権限", "action": "check" }
+        ]
       }
     },
     {

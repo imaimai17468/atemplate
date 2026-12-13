@@ -4,9 +4,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type Locator, type Page, type Request } from 'playwright-core';
 
-import type { Handle, UserAuth, WriteStep } from './config.ts';
+import type { Handle, Step, UserAuth, WriteStep } from './config.ts';
 
 export async function openBrowser(): Promise<Browser> {
   try {
@@ -118,6 +118,46 @@ export async function perform(page: Page, step: WriteStep, value: string): Promi
     case 'select':
       await target.selectOption(value);
       return;
+  }
+}
+
+/**
+ * 権限を変える画面の操作を 1 つ行い、操作から出た POST の応答を待つ。
+ * 応答を待たずに次へ進むと、取り消しが確定する前に書き込みを試し、正しいアプリを失敗にするため。
+ */
+export async function act(page: Page, step: Step): Promise<void> {
+  const posts: Request[] = [];
+  const listener = (request: Request): void => {
+    if (request.method() === 'POST') posts.push(request);
+  };
+  page.on('request', listener);
+  try {
+    await operate(page, step);
+    await page.waitForTimeout(500);
+  } finally {
+    page.off('request', listener);
+  }
+  await Promise.all(posts.map((request) => request.response().catch(() => null)));
+}
+
+async function operate(page: Page, step: Step): Promise<void> {
+  const target = locate(page, step).first();
+  switch (step.action) {
+    case 'click':
+      await target.click();
+      break;
+    case 'fill':
+      await target.fill(step.value ?? '');
+      break;
+    case 'select':
+      await target.selectOption(step.value ?? '');
+      break;
+    case 'check':
+      await target.check();
+      break;
+    case 'uncheck':
+      await target.uncheck();
+      break;
   }
 }
 

@@ -33,7 +33,7 @@ export interface Verifier {
 
 export const VERIFIERS: Record<string, Verifier> = {
   'two-users': {
-    summary: '2 ユーザー × 2 タブで、許可されたユーザーにだけ更新が届くかを検証する',
+    summary: '2 ユーザー × 2 タブで、許可されたユーザーにだけ更新が届くか（revoke があれば取り消した後も）を検証する',
     async run(context) {
       const results = await runTwoUsers(context.config(), context.url(), context.out, context.only);
       if (results.length === 0) return { ok: false, text: 'twoUsers のシナリオが無い', data: results };
