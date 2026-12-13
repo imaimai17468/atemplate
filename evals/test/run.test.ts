@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { bindingsIn, discard, gradingPort, median, peeks, removeDoctor, rebind, removePlaybooks, restoreModules, sessionDir, settleBase, slim, overBudget, safeGrade, stats, stopLeftovers, usage, type Outcome } from '../src/run.ts';
+import { bindingsIn, discard, gradingPort, guidanceAt, median, peeks, removeDoctor, rebind, removePlaybooks, restoreModules, sessionDir, settleBase, slim, overBudget, safeGrade, stats, stopLeftovers, usage, type Outcome } from '../src/run.ts';
 import type { TASKS } from '../src/tasks.ts';
 
 test('採点の途中で例外が出たら止めずに不合格にする', async () => {
@@ -66,10 +66,25 @@ test('使わない作業場所は、workspace が作った一時ディレクト�
 test('採点のポートは Next.js が予約済みとするポートを避ける', () => {
   const reserved = new Set([3659, 4045, 5060, 5061, 6000]);
   for (let index = 0; index < 1000; index += 1) {
-    const port = gradingPort();
+    const port = gradingPort(undefined);
     assert.ok(port >= 4200 && port < 4500, String(port));
     assert.ok(!reserved.has(port) && !reserved.has(port + 1000), String(port));
+    const moved = gradingPort('4500');
+    assert.ok(moved >= 4500 && moved < 4800, String(moved));
+    assert.ok(!reserved.has(moved) && !reserved.has(moved + 1000), String(moved));
   }
+});
+
+test('採点のポートの範囲は決めた始まりだけを受け付ける', () => {
+  for (const base of ['5000', '3500', 'abc', '']) assert.throws(() => gradingPort(base), /ATEMPLATE_EVAL_PORT_BASE/);
+});
+
+test('git の ref のスキルとルールを取り出す', () => {
+  const dir = guidanceAt('HEAD');
+  assert.match(readFileSync(path.join(dir, 'skills', 'atemplate-mode', 'SKILL.md'), 'utf8'), /^name: atemplate-mode$/m);
+  assert.ok(existsSync(path.join(dir, 'template', 'atemplate', 'rules', 'always.md')));
+  assert.ok(!existsSync(path.join(dir, 'packages')));
+  assert.throws(() => guidanceAt('no-such-ref'));
 });
 
 /** 検査用に binding の形の値を作る。署名は 43 文字の base64url（中身は検査しない）。 */

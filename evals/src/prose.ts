@@ -20,7 +20,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { CACHE, GUIDANCE_PATHS, guidanceHash, markBlock, record, type Verdict } from '../../tools/guidance-gate.ts';
-import { runTask } from './run.ts';
+import { guidanceAt, runTask } from './run.ts';
 import { TASKS } from './tasks.ts';
 import { CRITERIA, compareConditions, readFiles, relevantTasks, type Comparison, type Scores, type ToolCall } from './verdict.ts';
 
@@ -385,8 +385,7 @@ async function compareApp(base: string, trials: number, model: string, out: stri
     if (task === undefined) throw new Error(`課題 ${id} が無い`);
     const counts: Record<'base' | 'head', number> = { base: 0, head: 0 };
     for (const [condition, ref] of [['base', base], ['head', 'HEAD']] as const) {
-      const guidance = mkdtempSync(path.join(tmpdir(), 'guidance-'));
-      execFileSync('sh', ['-c', `git -C "${ROOT}" archive "${ref}" -- skills template/atemplate/rules | tar -x -C "${guidance}"`]);
+      const guidance = guidanceAt(ref);
       for (let trial = 1; trial <= trials; trial += 1) {
         const outcome = await runTask(task, 'atemplate', trial, model, out, guidance);
         if (outcome.grade.pass) counts[condition] += 1;
