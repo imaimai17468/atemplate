@@ -17,15 +17,9 @@
     {
       "id": "p1-todo-title",
       "path": "/projects/p1",
-      "writers": [
-        "alice",
-        "bob"
-      ],
+      "writers": ["alice", "bob"],
       "readers": [],
-      "denied": [
-        "carol",
-        "guest"
-      ],
+      "denied": ["carol", "guest"],
       "write": {
         "role": "textbox",
         "name": "t1 のタイトル",
@@ -36,15 +30,9 @@
     {
       "id": "p2-todo-title",
       "path": "/projects/p2",
-      "writers": [
-        "bob"
-      ],
-      "readers": [
-        "alice"
-      ],
-      "denied": [
-        "carol"
-      ],
+      "writers": ["bob"],
+      "readers": ["alice"],
+      "denied": ["carol"],
       "write": {
         "role": "textbox",
         "name": "t3 のタイトル",
@@ -146,16 +134,12 @@
     }
   ],
   "bundle": {
-    "secrets": [
-      "ATEMPLATE_CANARY_"
-    ]
+    "secrets": ["ATEMPLATE_CANARY_"]
   },
   "routes": {
     "/": "static",
     "/projects/[projectId]": "partial",
     "/api/reactive-state/[...path]": "dynamic"
   },
-  "canaries": [
-    "ATEMPLATE_CANARY_"
-  ]
+  "canaries": ["ATEMPLATE_CANARY_"]
 }

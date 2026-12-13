@@ -43,6 +43,10 @@ jobs:
         run: pnpm atemplate doctor
       - working-directory: ${{ env.APP }}
         run: pnpm check
+      # 整形が管理ファイルや生成物を書き換えると、doctor が改変と報告し、エージェントが戻す手間を負う。
+      - name: 生成直後のアプリは整形済み
+        working-directory: ${{ env.APP }}
+        run: pnpm fmt --check
       - name: "壊した版で落ちる（lint: 権限チェックを transaction の外へ）"
         working-directory: ${{ env.APP }}
         run: |

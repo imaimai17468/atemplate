@@ -33,7 +33,11 @@ export const db = database(
   {
     seed: {
       projects: {
-        p1: { ownerId: "alice", title: "開発", note: "ATEMPLATE_CANARY_p1_7f3c" },
+        p1: {
+          ownerId: "alice",
+          title: "開発",
+          note: "ATEMPLATE_CANARY_p1_7f3c",
+        },
         p2: { ownerId: "bob", title: "運用", note: "ATEMPLATE_CANARY_p2_91ad" },
       },
       memberships: {
