@@ -64,6 +64,14 @@ jobs:
           mv /tmp/authz.test.ts src/domain/authz.test.ts
       - working-directory: ${{ env.APP }}
         run: pnpm build
+      - name: "壊した版で落ちる（refusals: ソースを変えて生成物を作り直していない）"
+        working-directory: ${{ env.APP }}
+        run: |
+          cp src/features/todos/todo-editor.reactive.tsx /tmp/editor.tsx
+          perl -pi -e 's/消す/削除/' src/features/todos/todo-editor.reactive.tsx
+          if cmp -s src/features/todos/todo-editor.reactive.tsx /tmp/editor.tsx; then echo "壊す箇所が見つからない"; exit 1; fi
+          if pnpm atemplate verify refusals; then echo "壊した版で通ってしまった"; exit 1; fi
+          cp /tmp/editor.tsx src/features/todos/todo-editor.reactive.tsx
       - working-directory: ${{ env.APP }}
         run: pnpm atemplate verify
       - working-directory: ${{ env.APP }}

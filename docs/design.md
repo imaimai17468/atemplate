@@ -203,4 +203,5 @@ pstack の create-formal-verification-skill / maintain-formal-verification-skill
 - **@tanstack/oracles**: `oracle-gaps` は gap があっても終了コード 0 を返すため、ログの「0 gaps」を確認します。
 - **Codex**: 場所ごとの読み分けが無いので、`src/` に AGENTS.md を置かず、ルートの AGENTS.md に触った場所ごとに読むファイルを並べます。
 - **本番のデプロイとロールバック**: 取り消しにくいのでオペレーターが行います。atemplate は各段で `--url` を付けて同じ検証を実行する手順を持ちます。
+- **本番の形**: `upwind build` の成果物を `next start` で配り、reactive-state の Node の authority を同じマシンで動かす形です。この形で two-users と matrix が通ることを確かめました。Cloudflare には配れません。Upwind 0.4.0 には `upwind preview` と `upwind deploy` が無く、0.5.0 では両方とも自前の Durable Object を持つビルドを拒否します。reactive-state の authority の Durable Object は Upwind に登録されず `.arkor/` に入らないため、登録しないまま配るとすべての呼び出しが `AUTHORITY_NOT_CONFIGURED` になります。
 - **形式検証の見つけたもの**: アプリ自身のデータベースの行への更新が二重に反映されうること、Drizzle で書き込みの途中に外されたメンバーがまだ書けうること。どちらもモデル上の反例で、`formal/` に finding として残しています。動くコードでの再現はまだです。
