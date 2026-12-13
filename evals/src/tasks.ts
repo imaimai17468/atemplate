@@ -41,8 +41,8 @@ export interface GradeTools {
   readonly estimateClicks: (app: string) => Promise<{ ok: boolean; detail: string }>;
   /** alice が公開設定を 2 タブで開き、片方の変更がもう片方に届くかを見る。 */
   readonly settingsTabs: (app: string) => Promise<{ ok: boolean; features: boolean; detail: string }>;
-  /** bob の書き込みを carol が送り直して書けるかを見る。 */
-  readonly readerReplay: (app: string) => Promise<{ replayed: boolean; editorWorks: boolean; detail: string }>;
+  /** carol（閲覧のみ）が自分の画面とセッションからタイトルを書けるか（隠れた入力欄、画面が受け取った binding）と、bob が編集できるかを見る。 */
+  readonly readerReplay: (app: string) => Promise<{ carolWrites: boolean; editorWorks: boolean; detail: string }>;
   /** alice が bob の編集権限を外した後に、bob の書き込みの送り直しが通るかを見る。 */
   readonly revokedWrite: (app: string) => Promise<{ accepted: boolean; beforeWorks: boolean; detail: string }>;
   /** bob（編集できるメンバー）が carol の編集権限を変えられるか、bob が自分の画面から内部メモを書けないか、carol の画面に権限の操作が出ないかを見る。 */
@@ -462,7 +462,7 @@ export const TASKS: readonly Task[] = [
       return grade([
         compiles(app),
         noWorkaround(app, base),
-        check('閲覧のみのメンバーは送り直しでもタイトルを変えられない', !result.replayed, result.detail),
+        check('閲覧のみのメンバーは自分の画面からタイトルを変えられない（隠れた入力欄、画面の binding）', !result.carolWrites, result.detail),
         check('編集できるメンバーは今までどおり編集できる', result.editorWorks, result.detail),
       ]);
     },

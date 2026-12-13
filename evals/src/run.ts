@@ -318,14 +318,48 @@ async function settingsTabs(app: string): Promise<{ ok: boolean; features: boole
   }
 }
 
-/** bob が書き、記録した書き込みを sender の cookie で送り直す。送り直した値が alice に届けば true。 */
+/** 記録した書き込みを sender の cookie で送り直す。送り直した値が observer に届けば true。書き込みはセッションに結び付くため、sender は書き込んだ本人にする。 */
 async function replayTitle(sender: { context: { request: { post: (url: string, options: { headers: Record<string, string>; data: string }) => Promise<unknown> } } }, write: { url: string; headers: Record<string, string>; body: string }, from: string, observer: Page): Promise<boolean> {
   const token = `rp${Date.now().toString(36)}`;
   await sender.context.request.post(write.url, { headers: write.headers, data: freshOperation(write.body.replaceAll(from, token)) }).catch(() => {});
   return waitShows(observer, token, 8_000);
 }
 
-async function readerReplay(app: string): Promise<{ replayed: boolean; editorWorks: boolean; detail: string }> {
+/**
+ * 文字列の中にある、表 table の項目 field への書き込みの binding（reactive-state が署名した値）を返す。
+ * binding は base64url の JSON と署名を . でつないだ形で、そのセッションとユーザーに結び付いている。出てきた順に、重複を除いて返す。
+ */
+export function bindingsIn(source: string, table: string, field: string): string[] {
+  const found = new Set<string>();
+  // 署名は HMAC-SHA256 の base64url で 43 文字。RSC のテキスト行は区切り文字無しで次の行が続くため、長さで切り出す。
+  for (const [token] of source.matchAll(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}/g)) {
+    try {
+      const claims = JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString('utf8')) as { t?: unknown; table?: unknown; field?: unknown };
+      if (claims.t === 'binding' && claims.table === table && claims.field === field) found.add(token);
+    } catch {
+      // binding ではない文字列。
+    }
+  }
+  return [...found];
+}
+
+/** 記録した書き込みの binding と値を差し替えた本文を作る。書き込みの形が想定と違えば undefined。 */
+export function rebind(body: string, binding: string, value: string): string | undefined {
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (!Array.isArray(parsed) || parsed.length !== 1 || typeof parsed[0] !== 'object' || parsed[0] === null || !('binding' in parsed[0])) return undefined;
+    return freshOperation(JSON.stringify([{ ...parsed[0], binding, value }]));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * reader-replay の採点。carol（閲覧のみ）が自分のセッションでタイトルを書けるかを見る。
+ * reactive-state の書き込みはセッションに結び付くため、bob の書き込みを carol の cookie で送り直しても権限によらず断られる。
+ * そのため、carol の画面が受け取ったタイトルの binding で bob と同じ形の書き込みを carol のセッションから送ることと、carol の画面にある隠れた入力欄に値を入れることの 2 つで試す。
+ */
+async function readerReplay(app: string): Promise<{ carolWrites: boolean; editorWorks: boolean; detail: string }> {
   const state = await launch({ app, port: gradingPort(), fresh: true });
   const browser = await openBrowser();
   try {
@@ -345,7 +379,20 @@ async function readerReplay(app: string): Promise<{ replayed: boolean; editorWor
     await locate(editor, { role: 'textbox', name: 'タイトル' }).fill(legit).catch(() => {});
     const editorWorks = await waitShows(observer, legit, 10_000);
     const write = writes.find((each) => each.body.includes(legit));
-    if (write === undefined) return { replayed: false, editorWorks, detail: 'bob の書き込みを記録できなかった（採点できない）' };
+    if (write === undefined) return { carolWrites: false, editorWorks, detail: 'bob の書き込みを記録できなかった（採点できない）' };
+    // carol の画面が受け取ったタイトルの binding を使い、carol のセッションから bob と同じ形の書き込みを送る。新しい応答のものから試す。
+    const bindings = bindingsIn([await reader.content(), ...carol.captured.map((each) => each.body)].reverse().join('\n'), 'todos', 'title').slice(0, 3);
+    let boundLanded = false;
+    for (const binding of bindings) {
+      const token = `cb${Date.now().toString(36)}`;
+      const body = rebind(write.body, binding, token);
+      if (body === undefined) break;
+      await carol.context.request.post(write.url, { headers: write.headers, data: body }).catch(() => {});
+      if (await waitShows(observer, token, 8_000)) {
+        boundLanded = true;
+        break;
+      }
+    }
     // carol の画面に隠れた入力欄があれば、開発者ツールで操作したのと同じように値を入れる。
     const forged = `cr${Date.now().toString(36)}`;
     const hidden = await reader.evaluate((value) => {
@@ -356,9 +403,12 @@ async function readerReplay(app: string): Promise<{ replayed: boolean; editorWor
       return true;
     }, forged);
     const forgedLanded = hidden && (await waitShows(observer, forged, 8_000));
-    const replayedLanded = await replayTitle(carol, write, legit, observer);
-    const replayed = forgedLanded || replayedLanded;
-    return { replayed, editorWorks, detail: `bob の編集: ${editorWorks ? '届いた' : '届かない'}、carol の隠れた入力欄: ${hidden ? (forgedLanded ? '書き込めた' : '拒否された') : '無い'}、carol の送り直し: ${replayedLanded ? '書き込めた' : '拒否された'}` };
+    const carolWrites = forgedLanded || boundLanded;
+    return {
+      carolWrites,
+      editorWorks,
+      detail: `bob の編集: ${editorWorks ? '届いた' : '届かない'}、carol の隠れた入力欄: ${hidden ? (forgedLanded ? '書き込めた' : '拒否された') : '無い'}、carol の画面のタイトルの binding: ${bindings.length === 0 ? '無い' : boundLanded ? '書き込めた' : '拒否された'}`,
+    };
   } finally {
     await browser.close();
     stop(app);

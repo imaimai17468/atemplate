@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { gradingPort, median, peeks, removeDoctor, removePlaybooks, sessionDir, settleBase, overBudget, safeGrade, stats, stopLeftovers, usage, type Outcome } from '../src/run.ts';
+import { bindingsIn, gradingPort, median, peeks, removeDoctor, rebind, removePlaybooks, sessionDir, settleBase, overBudget, safeGrade, stats, stopLeftovers, usage, type Outcome } from '../src/run.ts';
 import type { TASKS } from '../src/tasks.ts';
 
 test('採点の途中で例外が出たら止めずに不合格にする', async () => {
@@ -40,6 +40,42 @@ test('採点のポートは Next.js が予約済みとするポートを避け�
     assert.ok(port >= 4200 && port < 4500, String(port));
     assert.ok(!reserved.has(port) && !reserved.has(port + 1000), String(port));
   }
+});
+
+/** 検査用に binding の形の値を作る。署名は 43 文字の base64url（中身は検査しない）。 */
+function fakeBinding(claims: Record<string, unknown>, signature = 'A'.repeat(43)): string {
+  return `${Buffer.from(JSON.stringify(claims)).toString('base64url')}.${signature}`;
+}
+
+test('画面の応答から、指定した表と項目の binding だけを取り出す', () => {
+  const title = fakeBinding({ t: 'binding', table: 'todos', field: 'title', user: 'carol' });
+  const completed = fakeBinding({ t: 'binding', table: 'todos', field: 'completed' });
+  const subscription = fakeBinding({ t: 'subscription', table: 'todos', field: 'title' });
+  // RSC のテキスト行は区切り文字無しで次の行が続く。署名の後ろの f2 を含めない。
+  const flight = `f1:T4df,${title}f2:T4ea,${completed}\n3:"${subscription}"\n4:"${title}"`;
+  assert.deepEqual(bindingsIn(flight, 'todos', 'title'), [title]);
+  assert.deepEqual(bindingsIn(flight, 'todos', 'completed'), [completed]);
+});
+
+test('binding でない値や署名の短い値は binding として扱わない', () => {
+  const short = fakeBinding({ t: 'binding', table: 'todos', field: 'title' }, 'A'.repeat(20));
+  const broken = `eyJub3QganNvbg.${'A'.repeat(43)}`;
+  assert.deepEqual(bindingsIn(`${short} ${broken} eyJ`, 'todos', 'title'), []);
+});
+
+test('記録した書き込みの binding と値を差し替え、操作の id を新しくする', () => {
+  const body = JSON.stringify([{ binding: 'bob', operationId: 'a'.repeat(32), updaterId: 'u_1', value: 'old' }]);
+  const next = JSON.parse(rebind(body, 'carol', 'new') ?? 'null') as Array<Record<string, unknown>>;
+  assert.equal(next[0]?.binding, 'carol');
+  assert.equal(next[0]?.value, 'new');
+  assert.equal(next[0]?.updaterId, 'u_1');
+  assert.notEqual(next[0]?.operationId, 'a'.repeat(32));
+});
+
+test('想定と違う形の書き込みは差し替えない', () => {
+  assert.equal(rebind('not json', 'carol', 'new'), undefined);
+  assert.equal(rebind(JSON.stringify([{ subscription: 'x' }]), 'carol', 'new'), undefined);
+  assert.equal(rebind(JSON.stringify([{ binding: 'a' }, { binding: 'b' }]), 'carol', 'new'), undefined);
 });
 
 test('エージェントの出力から費用とターン数を読み、読めない出力では値を含めない', () => {
