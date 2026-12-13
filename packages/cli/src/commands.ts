@@ -20,14 +20,24 @@ export interface Command {
   readonly run: (values: Values, positionals: readonly string[]) => Promise<number> | number;
 }
 
-/** 検証用に起動するポート。同じ機械で複数のアプリを検証するとき、環境変数で重ならないようにする。 */
-export function defaultPort(env: NodeJS.ProcessEnv = process.env): string {
-  const port = env['ATEMPLATE_PORT'];
-  if (port === undefined || port === '') return '3100';
+function portFrom(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const port = env[name];
+  if (port === undefined || port === '') return undefined;
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65_535) {
-    throw new Error(`ATEMPLATE_PORT が 1〜65535 の数ではない: ${port}`);
+    throw new Error(`${name} が 1〜65535 の数ではない: ${port}`);
   }
   return port;
+}
+
+/** 検証用に起動するポート。同じ機械で複数のアプリを検証するとき、環境変数で重ならないようにする。 */
+export function defaultPort(env: NodeJS.ProcessEnv = process.env): string {
+  return portFrom(env, 'ATEMPLATE_PORT') ?? '3100';
+}
+
+/** authority のポート。無ければ launch がアプリのポート + 1000 にする。 */
+export function authorityPort(env: NodeJS.ProcessEnv = process.env): { readonly authorityPort?: number } {
+  const port = portFrom(env, 'ATEMPLATE_AUTHORITY_PORT');
+  return port === undefined ? {} : { authorityPort: Number(port) };
 }
 
 export function text(values: Values, key: string, fallback: string): string {
@@ -204,7 +214,7 @@ export const COMMANDS: Record<string, Command> = {
     help: [
       '使い方: atemplate launch [--app <dir>] [--port 3100] [--fresh]',
       '',
-      '--port を省略すると環境変数 ATEMPLATE_PORT、それも無ければ 3100 を使う。',
+      '--port を省略すると環境変数 ATEMPLATE_PORT、それも無ければ 3100 を使う。authority は ATEMPLATE_AUTHORITY_PORT、無ければ --port + 1000。',
       '',
       '使える状態は GET / が 200 を返し authority が動き出したときとする。',
       '--fresh は .data/authority を削除して seed から再作成する。',
@@ -215,6 +225,7 @@ export const COMMANDS: Record<string, Command> = {
       const state = await launch({
         app: text(values, 'app', process.cwd()),
         port: Number(text(values, 'port', defaultPort())),
+        ...authorityPort(),
         fresh: values.fresh === true,
       });
       console.log(JSON.stringify(state, null, 2));
@@ -283,7 +294,8 @@ export const COMMANDS: Record<string, Command> = {
       const launchedHere = needsBrowser && typeof values.url !== 'string' && (running === null || !alive(running.pid));
       if (launchedHere) {
         log('検証用に reactive dev を起動する');
-        await launch({ app, port: Number(text(values, 'port', defaultPort())), fresh: true });
+        await launch({ app, port: Number(text(values, 'port', defaultPort())),
+        ...authorityPort(), fresh: true });
       }
       const options = check === 'all' && typeof values.base !== 'string' && isGitRepo(app) ? { ...values, base: 'HEAD' } : values;
       let ok = true;
