@@ -41,6 +41,8 @@ node evals/src/run.ts                                  # すべて（課題 × 3
 ```sh
 node evals/src/run.ts --model haiku --trials 2 --budget 30   # 費用の合計が $30 に達したら新しい回を始めない
 node evals/src/run.ts --stats <結果のディレクトリ>            # 保存した結果から表を作り直す
+node evals/src/run.ts --arms atemplate --guidance <ref>      # atemplate のスキルとルールを git の ref から置く（変更の前後の比較）
+ATEMPLATE_EVAL_PORT_BASE=4500 node evals/src/run.ts ...      # 採点のポートを 4500〜4799 にする（同時に走るほかの測定と分ける）
 ```
 
 回は 1 回ずつ順に実行します。エージェントが立てる dev サーバーのポートが重なると、別の回のアプリを見てしまうためです。
