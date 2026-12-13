@@ -1,7 +1,7 @@
 /**
  * 3 者（素、pstack だけ、pstack と atemplate）を同じ課題で比べる。設計 12 章。
  *
- *   node evals/src/run.ts [--tasks a,b] [--arms plain,pstack,atemplate] [--trials 1] [--model sonnet] [--budget <USD>] [--out <dir>] [--dry]
+ *   node evals/src/run.ts [--tasks a,b] [--arms plain,pstack,atemplate] [--trials 1] [--model sonnet] [--budget <USD>] [--out <dir>] [--guidance <ref>] [--dry]
  *   node evals/src/run.ts --stats <dir>
  *
  * - 土台は reactive-state の fixture アプリ。1 回作って写す。
@@ -10,6 +10,7 @@
  * - 採点は tasks.ts の決定的な検査。結果は --out（既定はキャッシュの results/）に JSON と表で残す。
  * - 表は合否と、費用・所要時間・ターン数の中央値。--stats は保存した結果から表を作り直す。
  * - --budget はエージェントの費用の合計が上限に達したら、新しい回を始めない。
+ * - --guidance は atemplate のスキルとルールを、このリポジトリの作業ツリーではなく git の ref から読む。変更の前後を比べるときに使う。CLI は作業ツリーのものを使う。
  * - --dry はエージェントを動かさず、バグを仕込んだまま採点する。採点がバグで落ちることの確かめに使う。
  */
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -262,9 +263,23 @@ const PROJECT_PAGE = '/projects/p1?filter=all&todo=t1';
 /**
  * 採点で起動するアプリのポート。authority はこの値に 1000 を足したポートを使う。
  * Next.js が予約済みとして拒否するポート（3659 など）と重ならない 4200〜4499 から選ぶ。
+ * 同時に測定を走らせるときは、ATEMPLATE_EVAL_PORT_BASE=4500 で 4500〜4799 に移す。予約済みのポートと重なる範囲は拒否する。
  */
-export function gradingPort(): number {
-  return 4200 + Math.floor(Math.random() * 300);
+export function gradingPort(base: string | undefined = process.env.ATEMPLATE_EVAL_PORT_BASE): number {
+  const start = base === undefined ? 4200 : Number(base);
+  if (!PORT_BASES.includes(start)) throw new Error(`ATEMPLATE_EVAL_PORT_BASE は ${PORT_BASES.join(' か ')} にします（${base}）`);
+  return start + Math.floor(Math.random() * 300);
+}
+
+/** 採点のポートの範囲の始まり。範囲とその +1000 が Next.js の予約済みのポート（3659、4045、5060、5061、6000）と重ならないもの。 */
+const PORT_BASES = [4200, 4500];
+
+/** git の ref にある atemplate のスキルとルールを一時ディレクトリに取り出す。workspace の guidance に渡す。 */
+export function guidanceAt(ref: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'guidance-'));
+  const archive = execFileSync('git', ['-C', ROOT, 'archive', ref, '--', 'skills', 'template/atemplate/rules'], { maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  execFileSync('tar', ['-x', '-C', dir], { input: archive });
+  return dir;
 }
 
 type Page = Parameters<typeof shows>[0];
@@ -935,6 +950,7 @@ async function main(): Promise<number> {
       model: { type: 'string', default: 'sonnet' },
       budget: { type: 'string' },
       out: { type: 'string' },
+      guidance: { type: 'string' },
       dry: { type: 'boolean' },
       calibrate: { type: 'boolean' },
       regrade: { type: 'string' },
@@ -951,6 +967,7 @@ async function main(): Promise<number> {
   const budget = values.budget === undefined ? undefined : Number(values.budget);
   const out = path.resolve(values.out ?? path.join(CACHE, 'results', new Date().toISOString().replaceAll(':', '-')));
   mkdirSync(out, { recursive: true });
+  const guidance = values.guidance === undefined ? ROOT : guidanceAt(values.guidance);
   const jobs: Array<{ task: (typeof TASKS)[number]; arm: Arm; trial: number }> = [];
   for (const task of tasks) {
     for (const arm of values.dry === true ? (['plain'] as Arm[]) : arms) {
@@ -965,7 +982,7 @@ async function main(): Promise<number> {
       skipped += 1;
       continue;
     }
-    outcomes.push(values.dry === true ? await dryRun(task, arm, trial) : await runTask(task, arm, trial, values.model ?? 'sonnet', out));
+    outcomes.push(values.dry === true ? await dryRun(task, arm, trial) : await runTask(task, arm, trial, values.model ?? 'sonnet', out, guidance));
     writeFileSync(path.join(out, 'outcomes.json'), `${JSON.stringify(outcomes, null, 2)}\n`);
   }
   const shown = values.dry === true ? (['plain'] as Arm[]) : arms;
