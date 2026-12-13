@@ -34,8 +34,15 @@ export function guidanceHash(repo: string, ref: string): string {
   return createHash('sha256').update(tree).digest('hex').slice(0, 16);
 }
 
+/**
+ * ok: 変更したファイルを読んだ課題で、main より悪化していない。
+ * unmeasured: どの書く課題も変更したファイルを読まず、書く課題では測れなかった（アプリの課題は悪化していない）。
+ * regressed: 悪化した。判定の規則は evals/README.md の「判定の規則」。
+ */
+export type Verdict = 'ok' | 'unmeasured' | 'regressed';
+
 export interface Result {
-  readonly verdict: 'ok' | 'regressed';
+  readonly verdict: Verdict;
   readonly summary: string;
 }
 
@@ -49,7 +56,7 @@ function load(cache: string, hash: string): Result | null {
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Result) : null;
 }
 
-export const markBlock = (hash: string): string => `<!-- guidance-eval hash=${hash} verdict=ok -->`;
+export const markBlock = (hash: string, verdict: Exclude<Verdict, 'regressed'> = 'ok'): string => `<!-- guidance-eval hash=${hash} verdict=${verdict} -->`;
 
 export interface Check {
   readonly ok: boolean;
@@ -70,19 +77,20 @@ export function checkPush(repo: string, base: string, head: string, cache = CACH
       ].join('\n'),
     };
   }
-  if (result.verdict !== 'ok') {
+  if (result.verdict === 'regressed') {
     return { ok: false, message: `この内容（${hash}）は main より測定結果が悪化しています。\n${result.summary}\n変更を見直してください。` };
   }
   return {
     ok: true,
-    message: ['測定結果を確認しました。次のブロックを PR の説明に貼ってください。', '', markBlock(hash), result.summary].join('\n'),
+    message: ['測定結果を確認しました。次のブロックを PR の説明に貼ってください。', '', markBlock(hash, result.verdict), result.summary].join('\n'),
   };
 }
 
 export function checkBody(repo: string, base: string, head: string, body: string): Check {
   if (!touchesGuidance(repo, base, head)) return { ok: true, message: 'エージェント向けの文の変更なし' };
   const hash = guidanceHash(repo, head);
-  if (body.includes(markBlock(hash))) return { ok: true, message: `測定結果あり（${hash}）` };
+  if (body.includes(markBlock(hash, 'ok'))) return { ok: true, message: `測定結果あり（${hash}）` };
+  if (body.includes(markBlock(hash, 'unmeasured'))) return { ok: true, message: `測定結果あり（${hash}）。書く課題は変更したファイルを読まず、測れていない` };
   return {
     ok: false,
     message: `エージェント向けの文が変更されていますが、PR の説明に内容 ${hash} の測定結果がありません。手元で ${MEASURE} を実行し、出力されたブロックを PR の説明に貼ってください。`,

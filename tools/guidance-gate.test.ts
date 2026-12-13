@@ -63,6 +63,8 @@ test('測定の結果が無ければ push を止め、合格の結果があれ�
   const passed = checkPush(dir, base, head, cache);
   assert.equal(passed.ok, true);
   assert.ok(passed.message.includes(markBlock(guidanceHash(dir, head))));
+  record(cache, guidanceHash(dir, head), { verdict: 'unmeasured', summary: '' });
+  assert.ok(checkPush(dir, base, head, cache).message.includes('verdict=unmeasured'));
   assert.equal(checkPush(dir, base, commit(dir, 'src/a.ts', 'c\n'), mkdtempSync(path.join(tmpdir(), 'gate-cache-'))).ok, false);
 });
 
@@ -78,6 +80,8 @@ test('PR の説明の印を、先頭のコミットのハッシュと照合す�
   assert.equal(checkBody(dir, base, head, 'no block').ok, false);
   assert.equal(checkBody(dir, base, head, markBlock(guidanceHash(dir, base))).ok, false);
   assert.equal(checkBody(dir, base, head, `説明\n${markBlock(guidanceHash(dir, head))}\n`).ok, true);
+  assert.equal(checkBody(dir, base, head, markBlock(guidanceHash(dir, head), 'unmeasured')).ok, true);
+  assert.equal(checkBody(dir, base, head, `<!-- guidance-eval hash=${guidanceHash(dir, head)} verdict=regressed -->`).ok, false);
   const code = commit(dir, 'src/a.ts', 'b\n');
   assert.equal(checkBody(dir, head, code, '').ok, true);
 });
