@@ -500,8 +500,8 @@ function throwBranch(statement: ts.IfStatement): boolean {
 }
 
 /**
- * 条件が真なら必ず真になる式 (条件より弱くない式) を訳す。訳せない部分は偽とみなす。
- * a || b は訳せる方だけを残す。ほかの形はすべて訳せなければ null。
+ * 真なら条件も必ず真になる式を訳す (この式で Deny にしても、コードが throw しない場合を拒否しない)。
+ * 訳せない部分は偽とみなす。a || b は訳せる方だけを残す。ほかの形はすべて訳せなければ null。
  */
 function surelyTrue(node: ts.Expression, scope: Scope, context: Context): string | null {
   try {
