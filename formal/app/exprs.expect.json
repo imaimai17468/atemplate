@@ -1,0 +1,22 @@
+{
+  "database": "data/db.ts",
+  "domain": "domain/authz.ts",
+  "outsider": "carol",
+  "scope": {
+    "owner": { "table": "projects", "user": "ownerId" },
+    "member": { "table": "memberships", "user": "userId", "scope": "projectId", "role": "role" },
+    "of": { "projects": "id", "memberships": "projectId", "tasks": "projectId", "comments": "projectId" }
+  },
+  "roles": {
+    "owner": { "edit": true, "members": true },
+    "admin": { "edit": true, "members": true },
+    "editor": { "edit": true, "members": false },
+    "viewer": { "edit": false, "members": false },
+    "none": { "edit": false, "members": false }
+  },
+  "decisions": {
+    "edit": "canEdit(projectRole(actor, project, membership))",
+    "members": "canManageMembers(projectRole(actor, project, membership))"
+  },
+  "writes": { "tasks": "edit", "comments": "edit", "memberships": "members" }
+}

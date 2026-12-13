@@ -14,6 +14,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { EXPRS_VARIANTS } from './src/app-model/exprs-variants.ts';
 import { applyVariant, FIXTURE_VARIANTS } from './src/app-model/fixture-variants.ts';
 import { generateAppModel, propertiesOf, type Property, readExpectation } from './src/app-model/generate.ts';
 import { TEMPLATE_VARIANTS } from './src/app-model/template-variants.ts';
@@ -30,6 +31,9 @@ const FIXTURE_EXPECT = path.join(ROOT, 'app', 'next-project-todo.expect.json');
 /** create-atemplate の雛形。アプリ用のモデルの生成器をこれでも確かめる。 */
 const TEMPLATE_SRC = path.join(ROOT, '..', 'template', 'src');
 const TEMPLATE_EXPECT = path.join(ROOT, 'app', 'template.expect.json');
+/** 生成器の訳し方を確かめる小さなアプリ。実アプリで生成器が止まった形を持つ。 */
+const EXPRS_SRC = path.join(ROOT, 'app', 'exprs', 'src');
+const EXPRS_EXPECT = path.join(ROOT, 'app', 'exprs.expect.json');
 
 interface Outcome {
   readonly id: string;
@@ -85,11 +89,15 @@ async function main(): Promise<number> {
     { id: 'AppPermissions_template', variant: null as Variant | null },
     ...TEMPLATE_VARIANTS.map((variant) => ({ id: `AppPermissions_template_broken_${variant.id}`, variant })),
   ].filter((check) => values.app === undefined && selected(check.id));
+  const exprsChecks = [
+    { id: 'AppPermissions_exprs', variant: null as Variant | null },
+    ...EXPRS_VARIANTS.map((variant) => ({ id: `AppPermissions_exprs_broken_${variant.id}`, variant })),
+  ].filter((check) => values.app === undefined && selected(check.id));
   const compilerChecks = ['CompilerNoServerValues', 'CompilerNoServerValues_broken_reads'].filter((id) => values.app === undefined && !values['skip-compiler'] && selected(id));
 
   if (values.list) {
     for (const check of modelChecks) log(`${check.id}: ${describe(check.expect)} ${check.description}`);
-    for (const check of [...templateChecks, ...appChecks]) log(`${check.id}: ${check.variant === null ? '通る' : `${check.variant.invariant} が破れる (broken) ${check.variant.description}`}`);
+    for (const check of [...templateChecks, ...exprsChecks, ...appChecks]) log(`${check.id}: ${check.variant === null ? '通る' : `${check.variant.invariant} が破れる (broken) ${check.variant.description}`}`);
     for (const id of compilerChecks) log(`${id}: ${id.includes('broken') ? '漏れが見つかる (broken)' : '通る'}`);
     return 0;
   }
@@ -111,6 +119,7 @@ async function main(): Promise<number> {
       const result = await runTlc({ java, jar, model: { name: 'AppPermissions.tla', text: model.tla }, config: { name: 'AppPermissions.cfg', text: model.cfg } });
       writeFileSync(path.join(result.workDir, 'AppPermissions.tla'), model.tla);
       for (const write of model.covered) log(`        ${write.file}:${write.line} ${write.component} -> ${write.table}.${write.field} (${write.guards.join(', ') || 'ヘルパー無し'})`);
+      for (const line of model.abstracted) log(`        対象外 (入力の検査): ${line}`);
       report('AppPermissions', { result: 'pass' }, result, ` ${propertiesOf(expectation).join(' ')} モデル: ${path.join(result.workDir, 'AppPermissions.tla')}`);
     } catch (error) {
       if (!(error instanceof UnsupportedError)) throw error;
@@ -144,6 +153,11 @@ async function main(): Promise<number> {
   if (templateChecks.length > 0) {
     const expectation = readExpectation(TEMPLATE_EXPECT);
     for (const check of templateChecks) await checkApp(check.id, TEMPLATE_SRC, expectation, check.variant);
+  }
+
+  if (exprsChecks.length > 0) {
+    const expectation = readExpectation(EXPRS_EXPECT);
+    for (const check of exprsChecks) await checkApp(check.id, EXPRS_SRC, expectation, check.variant);
   }
 
   const needsCheckout = appChecks.length > 0 || compilerChecks.length > 0;
