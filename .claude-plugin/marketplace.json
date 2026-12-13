@@ -1,12 +1,19 @@
 {
   "name": "atemplate",
+  "description": "Arkor の reactive-state と Upwind で作るアプリ向けの atemplate のスキルを配布する。",
   "owner": { "name": "imaimai17468" },
   "plugins": [
     {
       "name": "atemplate",
-      "source": "./",
+      "source": "./skills",
+      "skills": ".",
       "description": "Arkor の reactive-state と Upwind で作るアプリ向けのスキル集。pstack の上で動く。",
-      "version": "0.1.0"
+      "version": "0.1.0",
+      "author": { "name": "imaimai17468" },
+      "homepage": "https://github.com/imaimai17468/atemplate",
+      "repository": "https://github.com/imaimai17468/atemplate",
+      "license": "MIT",
+      "keywords": ["atemplate", "pstack", "reactive-state", "upwind", "nextjs", "verification", "tla+"]
     }
   ]
 }

@@ -22,7 +22,7 @@ reactive-state のアプリでは、テストに合格しても、別のタブ�
    | -- | -- |
    | Claude Code | `/plugin marketplace add imaimai17468/atemplate` → `/plugin install atemplate@atemplate` |
    | Cursor | `git clone https://github.com/imaimai17468/atemplate.git ~/.cursor/plugins/local/atemplate` → コマンドパレットの **Developer: Reload Window**（シンボリックリンクは読み込まれません） |
-   | Codex ほか | `npx skills add imaimai17468/atemplate` |
+   | Codex ほか | `npx skills add imaimai17468/atemplate -g`（`~/.agents/skills/` に入れ、アプリにはファイルを残しません） |
 
 3. アプリケーションのディレクトリで、エージェントに `/atemplate-mode` を付けて作業を依頼します（Claude Code では `/atemplate:atemplate-mode`、Codex では `$atemplate-mode`）。
 
