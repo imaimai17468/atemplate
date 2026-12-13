@@ -4,14 +4,15 @@ import { forbidden, requireUser } from "@arkorlab/reactive-state/server";
 
 import { loadProjectContext } from "@/data/access";
 import { db } from "@/data/db";
-import { belongsTo, canEdit, projectRole } from "@/domain/authz";
+import { assertEditable, belongsTo, projectRole } from "@/domain/authz";
 
 async function assertCanEdit(projectId: string): Promise<void> {
   const user = await requireUser();
   const context = await loadProjectContext(projectId, user.id);
-  if (context === null || !canEdit(projectRole(user, context.project, context.membership))) {
+  if (context === null) {
     forbidden();
   }
+  assertEditable(projectRole(user, context.project, context.membership));
 }
 
 export async function createTask(projectId: string, form: FormData): Promise<void> {
@@ -39,5 +40,18 @@ export async function deleteTask(projectId: string, id: string): Promise<void> {
       await db.comments.delete(comment.id);
     }
     await db.tasks.delete(id);
+  });
+}
+
+/** タスクのコメントをすべて消す。 */
+export async function clearComments(projectId: string, taskId: string): Promise<void> {
+  await db.transaction(async () => {
+    await assertCanEdit(projectId);
+    const tasks = await db.tasks.findMany({ where: { id: taskId, projectId } });
+    if (tasks.length === 0) {
+      forbidden();
+    }
+    const comments = await db.comments.findMany({ where: { taskId } });
+    await Promise.all(comments.map((comment) => db.comments.delete(comment.id)));
   });
 }

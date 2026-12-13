@@ -8,6 +8,11 @@
  * forbidden() でない throw (入力の検査) の条件は、訳せる部分だけを Deny にし、訳せない部分は検証の対象外にする。
  * 対象外にすると書き込みが通る道が増えるだけなので、権限の誤りを見落とすことはない。対象外にした文は abstracted に残す。
  *
+ * 純粋関数の throw (と forbidden()) は値 Thrown にする。throw しうる関数は文の頭 (const x = f(...)、f(...);、return f(...)) でだけ呼べる。
+ * そこで Thrown を確かめ、async の側では Deny に、純粋関数の側では Thrown のまま返す。式の中で呼ぶと Thrown が値に混ざるので断る。
+ * 数 (数の literal、integer のフィールド、.length) は int の型で持ち、大小の比べと + - は int どうしだけ訳す。
+ * モデルの書き込みは表を変えないので、行の数と integer のフィールドは seed から増えない。数を足しても状態は増えない。
+ *
  * 関数は 2 種類ある。
  * - async 関数 (権限ヘルパーと事実を読む関数): forbidden() で断る。[ok, val] を返す演算子 H_ になる。
  * - async でない関数 (domain の純粋関数): 値を返す演算子 F_ になる。
@@ -20,6 +25,8 @@ export class UnsupportedError extends Error {}
 export type Type =
   | { readonly kind: 'bool' }
   | { readonly kind: 'value' }
+  /** 数。大小の比べと + - に使える。ほかでは value と同じに扱う。 */
+  | { readonly kind: 'int' }
   | { readonly kind: 'null' }
   | { readonly kind: 'user' }
   | { readonly kind: 'row'; readonly table: string }
@@ -33,10 +40,13 @@ export type Type =
 export interface Typed {
   readonly code: string;
   readonly type: Type;
+  /** 値が Thrown (純粋関数が throw した) になりうる。文の頭でだけ付く。 */
+  readonly throws?: boolean;
 }
 
 export const BOOL: Type = { kind: 'bool' };
 export const VALUE: Type = { kind: 'value' };
+export const INT: Type = { kind: 'int' };
 export const NULL: Type = { kind: 'null' };
 export const USER: Type = { kind: 'user' };
 
@@ -69,6 +79,8 @@ export interface TranslatedFunction {
   readonly async: boolean;
   /** 中で requireUser() を呼ぶ。呼ぶ側の利用者を最初の引数で渡す。 */
   readonly actor: boolean;
+  /** 純粋関数が Thrown を返しうる。 */
+  readonly throws: boolean;
 }
 
 export interface Context {
@@ -91,6 +103,8 @@ export interface Context {
   readonly readBooleans: Set<string>;
   /** 検証の対象外にした文 (場所とコードの頭)。 */
   readonly abstracted: string[];
+  /** Thrown を使った (モデルに CONSTANT Thrown を置く)。 */
+  usesThrown: boolean;
   /** 一意な名前を作る。 */
   counter: { value: number };
 }
@@ -101,6 +115,7 @@ export function newContext(schema: Schema, lookup: Context['lookup'], constant: 
     lookup,
     constant,
     abstracted: [],
+    usesThrown: false,
     translated: new Map(),
     inProgress: new Set(),
     operators: new Map(),
@@ -119,6 +134,8 @@ export interface Scope {
   readonly actingUser: string;
   /** requireUser() を使った。関数の中なら呼ぶ側から利用者を受け取る。 */
   readonly actorUsed?: { value: boolean };
+  /** 純粋関数の中で Thrown を返しうる。 */
+  readonly thrown?: { value: boolean };
 }
 
 export function where(node: ts.Node): string {
@@ -133,7 +150,7 @@ export function unsupported(node: ts.Node, what: string): never {
 }
 
 /** 権限の判定に使える式の一覧。訳せない値を権限の判定に使ったときのメッセージに添える。 */
-const TRANSLATABLE = '名前、文字列と数と真偽値と null、a.b と a?.b、=== !== && || ! ?? と三項演算子、配列の literal と find/some/includes、純粋関数の呼び出し、await db.<表>.get/findMany';
+const TRANSLATABLE = '名前、文字列と数と真偽値と null、a.b と a?.b、=== !== && || ! ?? と三項演算子、数どうしの < <= > >= + -、行の集まりと配列の literal の .length、配列の literal と find/some/includes、純粋関数の呼び出し、await db.<表>.get/findMany';
 
 /** 訳さない値。読まれたら止まる。 */
 function opaque(error: UnsupportedError): Typed {
@@ -172,6 +189,8 @@ export function typeKey(type: Type): string {
   }
 }
 
+const isScalar = (type: Type): boolean => type.kind === 'value' || type.kind === 'int';
+
 /** 2 つの枝の型を合わせる。null と別の型なら別の型にする (null かもしれない値として扱う)。 */
 function joinTypes(a: Type, b: Type, node: ts.Node): Type {
   if (a.kind === 'opaque') return a;
@@ -179,7 +198,7 @@ function joinTypes(a: Type, b: Type, node: ts.Node): Type {
   if (a.kind === 'null') return b;
   if (b.kind === 'null') return a;
   if (typeKey(a) === typeKey(b)) return a;
-  if ((a.kind === 'value' && b.kind === 'value')) return a;
+  if (isScalar(a) && isScalar(b)) return VALUE;
   return unsupported(node, `枝ごとに違う型を返す (${typeKey(a)} と ${typeKey(b)})`);
 }
 
@@ -206,7 +225,7 @@ function fieldType(context: Context, table: string, field: string, node: ts.Node
   const fields = context.schema.tables.get(table);
   const kind = fields?.get(field);
   if (kind === undefined) unsupported(node, `${table} に ${field} というフィールドが無い`);
-  return kind === 'boolean' ? BOOL : VALUE;
+  return kind === 'boolean' ? BOOL : kind === 'integer' ? INT : VALUE;
 }
 
 export function asBool(value: Typed): string {
@@ -228,7 +247,11 @@ function rowField(value: ts.Expression, scope: Scope): string | null {
   return type?.kind === 'row' ? `${type.table}.${expression.name.text}` : null;
 }
 
-export function translateExpression(node: ts.Expression, scope: Scope, context: Context): Typed {
+/**
+ * 式を訳す。site が 'statement' なら式は文の頭にある (const x = 式、式;、return 式)。
+ * そこでだけ throw しうる純粋関数を呼べる。答えの throws が真なら呼ぶ側が Thrown を確かめる。
+ */
+export function translateExpression(node: ts.Expression, scope: Scope, context: Context, site?: 'statement'): Typed {
   const expression = unwrap(node);
   if (ts.isIdentifier(expression)) {
     if (expression.text === 'undefined') return { code: 'Null', type: NULL };
@@ -247,7 +270,7 @@ export function translateExpression(node: ts.Expression, scope: Scope, context: 
   if (expression.kind === ts.SyntaxKind.TrueKeyword) return { code: 'TRUE', type: BOOL };
   if (expression.kind === ts.SyntaxKind.FalseKeyword) return { code: 'FALSE', type: BOOL };
   if (ts.isStringLiteral(expression) || ts.isNoSubstitutionTemplateLiteral(expression)) return { code: tlaString(expression.text), type: VALUE };
-  if (ts.isNumericLiteral(expression)) return { code: expression.text, type: VALUE };
+  if (ts.isNumericLiteral(expression)) return { code: String(Number(expression.text.replaceAll('_', ''))), type: INT };
   if (ts.isPrefixUnaryExpression(expression) && expression.operator === ts.SyntaxKind.ExclamationToken) {
     return { code: `~(${asBool(translateExpression(expression.operand, scope, context))})`, type: BOOL };
   }
@@ -283,12 +306,32 @@ export function translateExpression(node: ts.Expression, scope: Scope, context: 
       const right = translateExpression(expression.right, scope, context);
       return { code: `((${left.code}) ${equal ? '=' : '#'} (${right.code}))`, type: BOOL };
     }
-    unsupported(expression, '訳せない演算子。権限の判定には === !== && || ?? を使う');
+    const compare = COMPARISONS.get(operator);
+    const arithmetic = operator === ts.SyntaxKind.PlusToken ? '+' : operator === ts.SyntaxKind.MinusToken ? '-' : undefined;
+    if (compare !== undefined || arithmetic !== undefined) {
+      const left = translateExpression(expression.left, scope, context);
+      const right = translateExpression(expression.right, scope, context);
+      if (left.type.kind !== 'int' || right.type.kind !== 'int') {
+        unsupported(expression, `大小の比べと + - は数どうしだけ訳す (数の literal、integer のフィールド、行の集まりの .length。今は ${typeKey(left.type)} と ${typeKey(right.type)})`);
+      }
+      if (compare !== undefined) return { code: `((${left.code}) ${compare} (${right.code}))`, type: BOOL };
+      return { code: `((${left.code}) ${arithmetic} (${right.code}))`, type: INT };
+    }
+    unsupported(expression, '訳せない演算子。権限の判定には === !== && || ?? と数どうしの < <= > >= + - を使う');
   }
   if (ts.isPropertyAccessExpression(expression)) {
     const target = translateExpression(expression.expression, scope, context);
     const field = expression.name.text;
     let type: Type;
+    if (field === 'length' && (target.type.kind === 'rows' || target.type.kind === 'list')) {
+      // 行の集まりは id を持つ行の集合なので、数は集合の大きさ。配列の literal は添字の数。
+      const size = target.type.kind === 'rows' ? `Cardinality(${target.code})` : `Cardinality(DOMAIN ${target.code})`;
+      if (expression.questionDotToken !== undefined) return { code: `(IF (${target.code}) = Null THEN Null ELSE ${size})`, type: VALUE };
+      return { code: size, type: INT };
+    }
+    if (field === 'length' && target.type.kind !== 'record') {
+      unsupported(expression, '文字列の length は訳さない (モデルは文字列の中身を持たない)。権限の判定に要らなければ入力の検査の throw の条件に書く (対象外になる)。数えるなら await db.<表>.findMany(...) の答えの .length にする');
+    }
     if (target.type.kind === 'user') {
       if (field !== 'id') unsupported(expression, 'User は id だけを持つ');
       type = VALUE;
@@ -300,7 +343,7 @@ export function translateExpression(node: ts.Expression, scope: Scope, context: 
       if (found === undefined) unsupported(expression, `${field} を返さない`);
       type = found;
     } else {
-      unsupported(expression, `フィールドを読めない値 (訳せるのは表の行と User とオブジェクトの literal のフィールド。文字列や配列の ${field} は訳さない)`);
+      unsupported(expression, `フィールドを読めない値 (訳せるのは表の行と User とオブジェクトの literal のフィールドと、行の集まりと配列の literal の length。文字列の ${field} は訳さない)`);
     }
     if (expression.questionDotToken !== undefined) {
       // a?.b は a が無ければ無い。真偽値でも無いことがあるので値として扱う。
@@ -358,7 +401,11 @@ export function translateExpression(node: ts.Expression, scope: Scope, context: 
     const decl = context.lookup(expression, expression.expression.text);
     if (decl !== undefined) {
       if (decl.async) unsupported(expression, 'async 関数を式の中で呼ぶ形は訳さない (await を文の頭に置く)');
-      return callFunction(decl, expression, scope, context);
+      const result = callFunction(decl, expression, scope, context);
+      if (result.throws === true && site !== 'statement') {
+        unsupported(expression, `${decl.name} は throw しうる。throw しうる純粋関数は文の頭で呼ぶ (const x = ${decl.name}(...)、${decl.name}(...);、return ${decl.name}(...))。式の中で呼ぶと throw を値と区別できない`);
+      }
+      return result;
     }
   }
   if (ts.isAwaitExpression(expression)) {
@@ -367,6 +414,13 @@ export function translateExpression(node: ts.Expression, scope: Scope, context: 
   }
   unsupported(expression, `訳せない式。権限の判定に使う値は ${TRANSLATABLE} で書く`);
 }
+
+const COMPARISONS = new Map<ts.SyntaxKind, string>([
+  [ts.SyntaxKind.LessThanToken, '<'],
+  [ts.SyntaxKind.LessThanEqualsToken, '=<'],
+  [ts.SyntaxKind.GreaterThanToken, '>'],
+  [ts.SyntaxKind.GreaterThanEqualsToken, '>='],
+]);
 
 /** 1 つの名前を受けて式を返すアロー関数 (x) => 式 か (x) => { return 式 } の名前と式。 */
 function predicate(node: ts.Expression | undefined, call: ts.CallExpression): { name: string; body: ts.Expression } {
@@ -456,11 +510,11 @@ function translateDbRead(read: { table: string; method: string; call: ts.CallExp
   unsupported(call, `db.${table}.${method} は訳さない`);
 }
 
-/** await <async 関数>(...) なら関数と呼び出し。 */
-function asyncCall(node: ts.Expression, context: Context): { decl: FunctionDecl; call: ts.CallExpression } | null {
-  const expression = unwrap(node);
-  if (!ts.isAwaitExpression(expression)) return null;
-  const inner = unwrap(expression.expression);
+/** <async 関数>(...) なら関数と呼び出し。awaited でなければ await が要る (Promise.all の要素は await が無くても待つ)。 */
+function asyncCall(node: ts.Expression, context: Context, awaited = false): { decl: FunctionDecl; call: ts.CallExpression } | null {
+  let inner = unwrap(node);
+  if (ts.isAwaitExpression(inner)) inner = unwrap(inner.expression);
+  else if (!awaited) return null;
   if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression)) {
     const decl = context.lookup(inner, inner.expression.text);
     if (decl !== undefined && decl.async) return { decl, call: inner };
@@ -472,6 +526,35 @@ function isCallTo(node: ts.Expression, name: string): boolean {
   let expression = unwrap(node);
   if (ts.isAwaitExpression(expression)) expression = unwrap(expression.expression);
   return ts.isCallExpression(expression) && ts.isIdentifier(expression.expression) && expression.expression.text === name;
+}
+
+/** await Promise.all(x) なら x。 */
+export function promiseAllArgument(node: ts.Expression): ts.Expression | null {
+  const expression = unwrap(node);
+  if (!ts.isAwaitExpression(expression)) return null;
+  const call = unwrap(expression.expression);
+  if (!ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) return null;
+  const callee = call.expression;
+  if (!ts.isIdentifier(callee.expression) || callee.expression.text !== 'Promise' || callee.name.text !== 'all') return null;
+  const [arg] = call.arguments;
+  if (call.arguments.length !== 1 || arg === undefined) unsupported(call, 'Promise.all には配列を 1 つ渡す');
+  return unwrap(arg);
+}
+
+/**
+ * await Promise.all([...]) の要素。Promise.all でなければ null。
+ * 要素は並んで動くが、読み取りと権限の関数は状態を変えないので、順に待つのと同じに訳す。どれかが断れば全体が断る。
+ */
+function promiseAllElements(node: ts.Expression): readonly ts.Expression[] | null {
+  const arg = promiseAllArgument(node);
+  if (arg === null) return null;
+  if (!ts.isArrayLiteralExpression(arg)) {
+    unsupported(arg, '権限の確認で Promise.all を使うときは配列の literal を渡す (const [a, b] = await Promise.all([f(), db.<表>.get(id)]))。map で作った配列は書き込みのときだけ訳す');
+  }
+  return arg.elements.map((element) => {
+    if (ts.isSpreadElement(element) || ts.isOmittedExpression(element)) unsupported(element, 'Promise.all の配列の展開と空きは訳さない');
+    return element;
+  });
 }
 
 /** ブロックか 1 つの文を文の列にする。 */
@@ -517,6 +600,18 @@ function surelyTrue(node: ts.Expression, scope: Scope, context: Context): string
   return null;
 }
 
+/** throw の条件を訳す。訳せない部分は throw しないとみなして abstracted に残す。null ならどこでも throw しない。 */
+function throwCondition(statement: ts.IfStatement, scope: Scope, context: Context): string | null {
+  try {
+    return asBool(translateExpression(statement.expression, scope, context));
+  } catch (error) {
+    if (!(error instanceof UnsupportedError)) throw error;
+  }
+  const test = surelyTrue(statement.expression, scope, context);
+  context.abstracted.push(`${excerpt(statement)} (${test === null ? '条件を訳せないので throw しないとみなす' : '条件の訳せない部分では throw しないとみなす'})`);
+  return test;
+}
+
 function excerpt(node: ts.Node): string {
   return `${where(node)}: ${node.getText().replace(/\s+/g, ' ').slice(0, 120)}`;
 }
@@ -534,24 +629,146 @@ function fresh(context: Context, prefix: string): string {
   return `${prefix}${context.counter.value}`;
 }
 
+/** 関数が throw か forbidden() を (呼ぶ純粋関数の中も含めて) 書いているか。訳さずに文を見るだけ。 */
+function mayThrow(decl: FunctionDecl, context: Context, seen = new Set<string>()): boolean {
+  if (seen.has(decl.key)) return false;
+  seen.add(decl.key);
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (found) return;
+    if (ts.isThrowStatement(node)) found = true;
+    else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      if (node.expression.text === 'forbidden') found = true;
+      else {
+        const callee = lookupQuietly(context, node, node.expression.text);
+        if (callee !== undefined && !callee.async && mayThrow(callee, context, seen)) found = true;
+      }
+    }
+    if (!found) ts.forEachChild(node, visit);
+  };
+  for (const statement of decl.body) visit(statement);
+  return found;
+}
+
+function lookupQuietly(context: Context, node: ts.Node, name: string): FunctionDecl | undefined {
+  try {
+    return context.lookup(node, name);
+  } catch (error) {
+    if (!(error instanceof UnsupportedError)) throw error;
+    return undefined;
+  }
+}
+
+/** 式の中で throw しうる純粋関数を呼ぶか。 */
+function callsThrowing(node: ts.Node, context: Context): boolean {
+  let found = false;
+  const visit = (child: ts.Node): void => {
+    if (found) return;
+    if (ts.isCallExpression(child) && ts.isIdentifier(child.expression)) {
+      const decl = lookupQuietly(context, child, child.expression.text);
+      if (decl !== undefined && !decl.async && mayThrow(decl, context)) found = true;
+    }
+    if (!found) ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return found;
+}
+
 export interface Translated {
   /** [ok |-> BOOLEAN, val |-> ...] を返す TLA+ の式。 */
   readonly code: string;
   readonly returns: Type;
 }
 
-/** const [x] = <rows> の x。ほかの分割代入は断る。 */
-function firstOfRows(declaration: ts.VariableDeclaration, scope: Scope, context: Context): { name: string; value: Typed } | null {
-  if (!ts.isArrayBindingPattern(declaration.name)) return null;
-  const elements = declaration.name.elements;
-  const only = elements[0];
-  if (elements.length !== 1 || only === undefined || !ts.isBindingElement(only) || !ts.isIdentifier(only.name) || only.dotDotDotToken !== undefined || only.initializer !== undefined) {
-    unsupported(declaration, '配列の分割代入は const [x] = ... の 1 つだけを訳す');
+/** 値を作る手順。wrap は後ろの式を包んで、断ったときや throw したときの道を足す。 */
+interface Step {
+  readonly wrap: (next: string) => string;
+  readonly value: Typed;
+}
+
+const same = (next: string): string => next;
+
+/**
+ * 文の頭の値 (const x = 式 の式、return の式、Promise.all の要素) を訳す。
+ * awaited なら await が無くても待った値として扱う (Promise.all の要素)。
+ * - async の関数の呼び出し: 断れば Deny
+ * - throw しうる純粋関数の呼び出し: Thrown なら onThrown (async の側は Deny)
+ * - ほか: 式として訳す。訳せなければ訳さない値にする。throw しうる関数を中で呼んでいたら、throw しないとみなしたことを残す。
+ */
+function valueStep(node: ts.Expression, scope: Scope, context: Context, awaited: boolean): Step {
+  if (isCallTo(node, 'requireUser')) {
+    if (scope.actorUsed !== undefined) scope.actorUsed.value = true;
+    return { wrap: same, value: { code: `[id |-> ${scope.actingUser}]`, type: USER } };
   }
-  if (declaration.initializer === undefined) unsupported(declaration, '初期値の無い宣言');
-  const rows = translateExpression(declaration.initializer, scope, context);
-  if (rows.type.kind !== 'rows') unsupported(declaration, '配列の分割代入は findMany の答えだけを訳す');
-  return { name: only.name.text, value: { code: `First(${rows.code})`, type: { kind: 'row', table: rows.type.table } } };
+  const call = asyncCall(node, context, awaited);
+  if (call !== null) {
+    const result = callFunction(call.decl, call.call, scope, context);
+    const name = fresh(context, 'r');
+    return { wrap: (next) => `LET ${name} == ${result.code} IN IF ~${name}.ok THEN Deny ELSE ${next}`, value: { code: `${name}.val`, type: result.returns } };
+  }
+  const read = awaited ? dbCall(node) : null;
+  let value: Typed;
+  try {
+    value = read !== null && read.method !== 'ref' ? translateDbRead(read, scope, context) : translateExpression(node, scope, context, 'statement');
+  } catch (error) {
+    // 訳せない値 (表示や入力の検査のための読み取りなど) は訳さない値として持つ。権限の判定に使われたら止まる。
+    if (!(error instanceof UnsupportedError)) throw error;
+    if (callsThrowing(node, context)) context.abstracted.push(`${excerpt(node)} (訳せない式の中の、throw しうる関数の呼び出しは throw しないとみなす)`);
+    return { wrap: same, value: opaque(error) };
+  }
+  if (value.throws !== true) return { wrap: same, value };
+  const name = fresh(context, 't');
+  return { wrap: (next) => `LET ${name} == ${value.code} IN IF ${name} = Thrown THEN Deny ELSE ${next}`, value: { code: name, type: value.type } };
+}
+
+/** 名前に値を結ぶ。const [x] は行の集まりの先頭。 */
+function bind(name: ts.BindingName, value: Typed, scope: Scope, context: Context): (next: string) => string {
+  if (ts.isIdentifier(name)) {
+    if (value.type.kind === 'opaque') {
+      scope.vars.set(name.text, value);
+      return same;
+    }
+    const local = `v_${name.text}_${fresh(context, '')}`;
+    scope.vars.set(name.text, { code: local, type: value.type });
+    return (next) => `LET ${local} == ${value.code} IN ${next}`;
+  }
+  const elements = ts.isArrayBindingPattern(name) ? name.elements : [];
+  const only = elements[0];
+  if (!ts.isArrayBindingPattern(name) || elements.length !== 1 || only === undefined || !ts.isBindingElement(only) || !ts.isIdentifier(only.name)
+    || only.dotDotDotToken !== undefined || only.initializer !== undefined) {
+    return unsupported(name, '分割代入は const [x] = <findMany の答え> と const [a, b] = await Promise.all([...]) だけを訳す (オブジェクトの分割代入、既定値、残りは訳さない)');
+  }
+  if (value.type.kind === 'opaque') {
+    scope.vars.set(only.name.text, value);
+    return same;
+  }
+  if (value.type.kind !== 'rows') unsupported(name, '配列の分割代入 [x] は findMany の答えだけを訳す');
+  return bind(only.name, { code: `First(${value.code})`, type: { kind: 'row', table: value.type.table } }, scope, context);
+}
+
+/** 手順を順に重ねる。 */
+function chain(wraps: readonly ((next: string) => string)[]): (next: string) => string {
+  return (next) => wraps.reduceRight((inner, wrap) => wrap(inner), next);
+}
+
+/** const [a, , b] = await Promise.all([...])。要素はすべて待つ (結ばない要素も権限の確認かもしれない)。 */
+function bindPromiseAll(declaration: ts.VariableDeclaration, elements: readonly ts.Expression[], scope: Scope, context: Context): (next: string) => string {
+  const steps = elements.map((element) => valueStep(element, scope, context, true));
+  const wraps = steps.map((step) => step.wrap);
+  if (ts.isIdentifier(declaration.name)) {
+    const reason = `${excerpt(declaration)}: Promise.all の答えの配列は訳さない。const [a, b] = await Promise.all([...]) で受ける`;
+    scope.vars.set(declaration.name.text, { code: 'Null', type: { kind: 'opaque', reason } });
+    return chain(wraps);
+  }
+  if (!ts.isArrayBindingPattern(declaration.name)) unsupported(declaration, 'Promise.all の答えのオブジェクトの分割代入は訳さない');
+  const pattern = declaration.name.elements;
+  if (pattern.length > elements.length) unsupported(declaration, 'Promise.all の配列より多くの名前を受ける');
+  pattern.forEach((element, position) => {
+    if (ts.isOmittedExpression(element)) return;
+    if (element.dotDotDotToken !== undefined || element.initializer !== undefined) unsupported(element, 'Promise.all の答えの既定値と残りは訳さない');
+    wraps.push(bind(element.name, (steps[position] as Step).value, scope, context));
+  });
+  return chain(wraps);
 }
 
 /**
@@ -565,139 +782,148 @@ export function translateStatements(statements: readonly ts.Statement[], scope: 
     const value = tail(scope);
     return { code: `Allow(${value.code})`, returns: value.type };
   }
+  const next = (): Translated => translateStatements(rest, scope, context, tail);
   if (ts.isReturnStatement(first)) {
     if (first.expression === undefined) return { code: 'Allow(Null)', returns: NULL };
-    let value: Typed;
-    try {
-      value = translateExpression(first.expression, scope, context);
-    } catch (error) {
-      // 返す値が訳せなければ訳さない値として返す。呼ぶ側がその値を権限の判定に使ったら止まる。
-      if (!(error instanceof UnsupportedError)) throw error;
-      value = opaque(error);
-    }
-    return { code: `Allow(${value.code})`, returns: value.type };
+    // 返す値が訳せなければ訳さない値として返す。呼ぶ側がその値を権限の判定に使ったら止まる。
+    const step = valueStep(first.expression, scope, context, false);
+    return { code: step.wrap(`Allow(${step.value.code})`), returns: step.value.type };
   }
   if (ts.isIfStatement(first)) {
-    const condition = (): string => asBool(translateExpression(first.expression, scope, context));
     if (forbiddenBranch(first)) {
-      const test = condition();
-      const next = translateStatements(rest, scope, context, tail);
-      return { code: `IF ${test} THEN Deny ELSE ${next.code}`, returns: next.returns };
+      const test = asBool(translateExpression(first.expression, scope, context));
+      const after = next();
+      return { code: `IF ${test} THEN Deny ELSE ${after.code}`, returns: after.returns };
     }
     if (throwBranch(first)) {
       // 入力の検査。訳せる部分は Deny にする。訳せない部分は対象外にする (書き込みが通る道が増えるだけ)。
-      let test: string | null;
-      try {
-        test = condition();
-      } catch (error) {
-        if (!(error instanceof UnsupportedError)) throw error;
-        test = surelyTrue(first.expression, scope, context);
-        context.abstracted.push(`${excerpt(first)} (${test === null ? '条件を訳せないので throw しないとみなす' : '条件の訳せない部分では throw しないとみなす'})`);
-      }
-      const next = translateStatements(rest, scope, context, tail);
-      return { code: test === null ? next.code : `IF ${test} THEN Deny ELSE ${next.code}`, returns: next.returns };
+      const test = throwCondition(first, scope, context);
+      const after = next();
+      return { code: test === null ? after.code : `IF ${test} THEN Deny ELSE ${after.code}`, returns: after.returns };
     }
     const early = returnBranch(first);
     if (early !== null) {
-      const test = condition();
-      const value = early.expression === undefined ? { code: 'Null', type: NULL } : translateExpression(early.expression, scope, context);
-      const next = translateStatements(rest, scope, context, tail);
-      return { code: `IF ${test} THEN Allow(${value.code}) ELSE ${next.code}`, returns: joinTypes(value.type, next.returns, first) };
+      const test = asBool(translateExpression(first.expression, scope, context));
+      const step = early.expression === undefined ? { wrap: same, value: { code: 'Null', type: NULL } } : valueStep(early.expression, new Scope2(scope), context, false);
+      const after = next();
+      return { code: `IF ${test} THEN ${step.wrap(`Allow(${step.value.code})`)} ELSE ${after.code}`, returns: joinTypes(step.value.type, after.returns, first) };
     }
-    unsupported(first, 'if は「条件なら forbidden()」か「条件なら return」の形だけを訳す');
+    unsupported(first, 'if は「条件なら forbidden()」か「条件なら throw」か「条件なら return」の形だけを訳す');
   }
   if (ts.isExpressionStatement(first)) {
     if (isCallTo(first.expression, 'forbidden')) return { code: 'Deny', returns: NULL };
+    const elements = promiseAllElements(first.expression);
     const call = asyncCall(first.expression, context);
-    if (call === null) unsupported(first, '訳せない文 (await した権限の関数の呼び出しではない)');
-    const result = callFunction(call.decl, call.call, scope, context);
-    const name = fresh(context, 'r');
-    const next = translateStatements(rest, scope, context, tail);
-    return { code: `LET ${name} == ${result.code} IN IF ~${name}.ok THEN Deny ELSE ${next.code}`, returns: next.returns };
+    let wrap: (next: string) => string;
+    if (elements !== null) {
+      wrap = chain(elements.map((element) => valueStep(element, scope, context, true).wrap));
+    } else if (call !== null) {
+      wrap = valueStep(first.expression, scope, context, false).wrap;
+    } else {
+      const expression = unwrap(first.expression);
+      const decl = ts.isCallExpression(expression) && ts.isIdentifier(expression.expression) ? context.lookup(expression, expression.expression.text) : undefined;
+      if (decl === undefined) unsupported(first, '訳せない文 (await した権限の関数の呼び出しでも、純粋関数の呼び出しでも、await Promise.all([...]) でもない)');
+      // 純粋関数を文として呼ぶ。throw しうるなら Thrown のときに断る。throw しなければ何も変えない。
+      wrap = valueStep(first.expression, scope, context, false).wrap;
+    }
+    const after = next();
+    return { code: wrap(after.code), returns: after.returns };
   }
   if (ts.isVariableStatement(first)) {
     const declarations = first.declarationList.declarations;
     if (declarations.length !== 1) unsupported(first, '1 つの文で 1 つだけ宣言する');
     const declaration = declarations[0] as ts.VariableDeclaration;
-    const destructured = firstOfRows(declaration, scope, context);
-    if (destructured !== null) {
-      const local = `v_${destructured.name}_${fresh(context, '')}`;
-      scope.vars.set(destructured.name, { code: local, type: destructured.value.type });
-      const next = translateStatements(rest, scope, context, tail);
-      return { code: `LET ${local} == ${destructured.value.code} IN ${next.code}`, returns: next.returns };
-    }
-    if (!ts.isIdentifier(declaration.name) || declaration.initializer === undefined) unsupported(first, 'オブジェクトの分割代入や初期値の無い宣言');
-    const name = declaration.name.text;
     const initializer = declaration.initializer;
-    if (isCallTo(initializer, 'requireUser')) {
-      if (scope.actorUsed !== undefined) scope.actorUsed.value = true;
-      scope.vars.set(name, { code: `[id |-> ${scope.actingUser}]`, type: USER });
-      return translateStatements(rest, scope, context, tail);
+    if (initializer === undefined) unsupported(first, '初期値の無い宣言');
+    const elements = promiseAllElements(initializer);
+    if (elements !== null) {
+      const wrap = bindPromiseAll(declaration, elements, scope, context);
+      const after = next();
+      return { code: wrap(after.code), returns: after.returns };
     }
-    const ref = dbCall(initializer);
-    if (ref !== null && ref.method === 'ref') {
-      const [id] = ref.call.arguments;
-      if (id === undefined) unsupported(initializer, 'ref に id が無い');
-      scope.refs.set(name, { table: ref.table, id: translateExpression(id, scope, context) });
-      return translateStatements(rest, scope, context, tail);
+    if (ts.isIdentifier(declaration.name)) {
+      const name = declaration.name.text;
+      if (isCallTo(initializer, 'requireUser')) {
+        if (scope.actorUsed !== undefined) scope.actorUsed.value = true;
+        scope.vars.set(name, { code: `[id |-> ${scope.actingUser}]`, type: USER });
+        return next();
+      }
+      const ref = dbCall(initializer);
+      if (ref !== null && ref.method === 'ref') {
+        const [id] = ref.call.arguments;
+        if (id === undefined) unsupported(initializer, 'ref に id が無い');
+        scope.refs.set(name, { table: ref.table, id: translateExpression(id, scope, context) });
+        return next();
+      }
     }
-    const call = asyncCall(initializer, context);
-    if (call !== null) {
-      const result = callFunction(call.decl, call.call, scope, context);
-      const resultName = fresh(context, 'r');
-      const local = `v_${name}_${context.counter.value}`;
-      scope.vars.set(name, { code: local, type: result.returns });
-      const next = translateStatements(rest, scope, context, tail);
-      return {
-        code: `LET ${resultName} == ${result.code} IN IF ~${resultName}.ok THEN Deny ELSE LET ${local} == ${resultName}.val IN ${next.code}`,
-        returns: next.returns,
-      };
-    }
-    let value: Typed;
-    try {
-      value = translateExpression(initializer, scope, context);
-    } catch (error) {
-      // 訳せない値 (表示や入力の検査のための読み取りなど) は訳さない値として持つ。権限の判定に使われたら止まる。
-      if (!(error instanceof UnsupportedError)) throw error;
-      scope.vars.set(name, opaque(error));
-      return translateStatements(rest, scope, context, tail);
-    }
-    const local = `v_${name}_${fresh(context, '')}`;
-    scope.vars.set(name, { code: local, type: value.type });
-    const next = translateStatements(rest, scope, context, tail);
-    return { code: `LET ${local} == ${value.code} IN ${next.code}`, returns: next.returns };
+    const step = valueStep(initializer, scope, context, false);
+    const wrap = chain([step.wrap, bind(declaration.name, step.value, scope, context)]);
+    const after = next();
+    return { code: wrap(after.code), returns: after.returns };
   }
   unsupported(first, '訳せない文');
 }
 
-/** 文の列がどの道でも return で終わるか。 */
+/** 文の列がどの道でも return か throw で終わるか。 */
 function alwaysReturns(statements: readonly ts.Statement[]): boolean {
-  return statements.some((statement) => ts.isReturnStatement(statement)
+  return statements.some((statement) => ts.isReturnStatement(statement) || ts.isThrowStatement(statement)
+    || (ts.isExpressionStatement(statement) && isCallTo(statement.expression, 'forbidden'))
     || (ts.isIfStatement(statement) && statement.elseStatement !== undefined
       && alwaysReturns(statementsOf(statement.thenStatement)) && alwaysReturns(statementsOf(statement.elseStatement))));
+}
+
+/** 純粋関数が Thrown を返しうることを記録して Thrown の式を返す。 */
+function thrown(scope: Scope, context: Context): Typed {
+  if (scope.thrown !== undefined) scope.thrown.value = true;
+  context.usesThrown = true;
+  return { code: 'Thrown', type: NULL };
 }
 
 /**
  * 純粋関数の本体を値の式に訳す。訳すのは次の文だけ。
  * - return 式
- * - if (条件) { ...return } と else
- * - const 名前 = 式
+ * - if (条件) { ...return か throw } と else
+ * - if (条件) throw / forbidden()。値 Thrown を返す。throw の条件の訳せない部分は throw しないとみなす (入力の検査と同じ)
+ * - const 名前 = 式 と、純粋関数の呼び出しの文。throw しうる関数を呼んだら、Thrown のときは Thrown を返す
  */
 export function translatePure(statements: readonly ts.Statement[], scope: Scope, context: Context): Typed {
   const [first, ...rest] = statements;
   if (first === undefined) return { code: 'Null', type: NULL };
+  /** throw しうる値 value を確かめてから rest に進む。 */
+  const guarded = (value: Typed, then: (code: string) => Typed): Typed => {
+    if (value.throws !== true) return then(value.code);
+    thrown(scope, context);
+    const name = `t${fresh(context, '')}`;
+    const after = then(name);
+    return { code: `(LET ${name} == ${value.code} IN IF ${name} = Thrown THEN Thrown ELSE ${after.code})`, type: after.type };
+  };
   if (ts.isReturnStatement(first)) {
     if (first.expression === undefined) return { code: 'Null', type: NULL };
-    return translateExpression(first.expression, scope, context);
+    const value = translateExpression(first.expression, scope, context, 'statement');
+    if (value.throws === true) thrown(scope, context);
+    return { code: value.code, type: value.type };
   }
+  if (ts.isThrowStatement(first)) return thrown(scope, context);
   if (ts.isIfStatement(first)) {
+    if (throwBranch(first) || forbiddenBranch(first)) {
+      const test = throwBranch(first) ? throwCondition(first, scope, context) : asBool(translateExpression(first.expression, scope, context));
+      const after = translatePure(rest, scope, context);
+      if (test === null) return after;
+      return { code: `(IF ${test} THEN ${thrown(scope, context).code} ELSE ${after.code})`, type: after.type };
+    }
     const thenStatements = statementsOf(first.thenStatement);
-    if (!alwaysReturns(thenStatements)) unsupported(first, '純粋関数の if は then の枝で必ず return する形だけを訳す');
+    if (!alwaysReturns(thenStatements)) unsupported(first, '純粋関数の if は then の枝で必ず return か throw する形だけを訳す');
     const condition = asBool(translateExpression(first.expression, scope, context));
     const whenTrue = translatePure(thenStatements, new Scope2(scope), context);
     const elseStatements = first.elseStatement === undefined ? rest : [...statementsOf(first.elseStatement), ...rest];
     const whenFalse = translatePure(elseStatements, new Scope2(scope), context);
     return { code: `(IF ${condition} THEN ${whenTrue.code} ELSE ${whenFalse.code})`, type: joinTypes(whenTrue.type, whenFalse.type, first) };
+  }
+  if (ts.isExpressionStatement(first)) {
+    if (isCallTo(first.expression, 'forbidden')) return thrown(scope, context);
+    if (!ts.isCallExpression(unwrap(first.expression))) unsupported(first, '純粋関数の中のこの文は訳さない');
+    // 純粋関数を文として呼ぶ。throw しなければ何も変えない。
+    return guarded(translateExpression(first.expression, scope, context, 'statement'), () => translatePure(rest, scope, context));
   }
   if (ts.isVariableStatement(first)) {
     if ((first.declarationList.flags & ts.NodeFlags.Const) === 0) unsupported(first, '純粋関数の中の let と var は訳さない');
@@ -706,11 +932,14 @@ export function translatePure(statements: readonly ts.Statement[], scope: Scope,
     if (declarations.length !== 1 || declaration === undefined || !ts.isIdentifier(declaration.name) || declaration.initializer === undefined) {
       unsupported(first, '純粋関数の中では const 名前 = 式 を 1 つずつ書く');
     }
-    const value = translateExpression(declaration.initializer, scope, context);
-    const local = `v_${declaration.name.text}_${fresh(context, '')}`;
-    scope.vars.set(declaration.name.text, { code: local, type: value.type });
-    const next = translatePure(rest, scope, context);
-    return { code: `(LET ${local} == ${value.code} IN ${next.code})`, type: next.type };
+    const name = declaration.name.text;
+    const value = translateExpression(declaration.initializer, scope, context, 'statement');
+    return guarded(value, (code) => {
+      const local = `v_${name}_${fresh(context, '')}`;
+      scope.vars.set(name, { code: local, type: value.type });
+      const next = translatePure(rest, scope, context);
+      return { code: `(LET ${local} == ${code} IN ${next.code})`, type: next.type };
+    });
   }
   unsupported(first, '純粋関数の中のこの文は訳さない');
 }
@@ -721,11 +950,13 @@ class Scope2 implements Scope {
   readonly refs: Map<string, { readonly table: string; readonly id: Typed }>;
   readonly actingUser: string;
   readonly actorUsed?: { value: boolean };
+  readonly thrown?: { value: boolean };
   constructor(parent: Scope) {
     this.vars = new Map(parent.vars);
     this.refs = new Map(parent.refs);
     this.actingUser = parent.actingUser;
     if (parent.actorUsed !== undefined) this.actorUsed = parent.actorUsed;
+    if (parent.thrown !== undefined) this.thrown = parent.thrown;
   }
 }
 
@@ -743,7 +974,7 @@ function callFunction(decl: FunctionDecl, call: ts.CallExpression, scope: Scope,
     codes.unshift(scope.actingUser);
   }
   const code = `${fn.op}(${codes.join(', ')})`;
-  return fn.async ? { code, type: VALUE, returns: fn.returns } : { code, type: fn.returns, returns: fn.returns };
+  return fn.async ? { code, type: VALUE, returns: fn.returns } : { code, type: fn.returns, returns: fn.returns, throws: fn.throws };
 }
 
 /** 関数を引数の型ごとに 1 度だけ訳す。中で呼ぶ関数も先に訳す。 */
@@ -754,7 +985,8 @@ export function translateFunction(decl: FunctionDecl, argTypes: readonly Type[],
   if (context.inProgress.has(key)) unsupported(decl.node, '再帰する関数は訳さない');
   context.inProgress.add(key);
   const actorUsed = { value: false };
-  const scope: Scope = { vars: new Map(), refs: new Map(), actingUser: 'a_acting', actorUsed };
+  const thrown = { value: false };
+  const scope: Scope = { vars: new Map(), refs: new Map(), actingUser: 'a_acting', actorUsed, thrown };
   const params = decl.params.map((param, index) => {
     scope.vars.set(param, { code: `a_${param}`, type: argTypes[index] ?? VALUE });
     return `a_${param}`;
@@ -765,7 +997,7 @@ export function translateFunction(decl: FunctionDecl, argTypes: readonly Type[],
   const returns = 'returns' in body ? body.returns : body.type;
   // 引数の型が違っても同じ式になれば同じ演算子を使う。
   for (const other of context.translated.values()) {
-    if (other.key === decl.key && other.body === body.code && other.actor === actorUsed.value && typeKey(other.returns) === typeKey(returns)) {
+    if (other.key === decl.key && other.body === body.code && other.actor === actorUsed.value && other.throws === thrown.value && typeKey(other.returns) === typeKey(returns)) {
       context.translated.set(key, other);
       return other;
     }
@@ -782,6 +1014,7 @@ export function translateFunction(decl: FunctionDecl, argTypes: readonly Type[],
     returns,
     async: decl.async,
     actor: actorUsed.value,
+    throws: !decl.async && thrown.value,
   };
   context.translated.set(key, translated);
   return translated;

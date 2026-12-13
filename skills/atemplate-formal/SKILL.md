@@ -124,7 +124,7 @@ pnpm atemplate verify formal
 - `db.ts` の `database()`: 表とフィールドの型と seed の行です。seed がモデルの最初の状態になります。
 - `*.reactive.tsx`: 最初の `useReactiveState` かフックの呼び出しの前までをサーバー部として訳します。setter を使う `useReactiveState(ref.field)` を書き込みとして数えます。`FieldRef` の引数を setter 付きで束ねるカスタムフック (例: `useEstimate`) の呼び出しも書き込みとして数えます。
 - 関数: サーバー部が呼ぶ関数を import からたどります。`@/` と相対パスの import だけをたどります。async の関数 (権限ヘルパーや `loadProjectContext`) は `forbidden()` で拒否する演算子 `H_` に訳します。async でない関数 (domain の純粋関数) は値を返す演算子 `F_` に訳します。呼ぶ側の引数の型ごとに訳します。
-- `'use server'` で始まるファイル: 役割の表の期待のときだけ読みます。export された async 関数をサーバー操作とみなします。本体の文の `await db.<表>.insert/update/delete(...)` と、1 文だけを持つ `for (const x of 行) { await db.<表>.update/delete(...) }` を書き込みとして数えます。最後の文は書き込みにします。書き込みごとに、それより前の書き込みでない文を権限の確認として訳します。for の書き込みは、確認の後で読んだ行のどれにも書く書き込みになります。`await db.transaction(async () => { ... })` の 1 文で包んであればその中を読みます。
+- `'use server'` で始まるファイル: 役割の表の期待のときだけ読みます。export された async 関数をサーバー操作とみなします。本体の文の `await db.<表>.insert/update/delete(...)` と、1 文だけを持つ `for (const x of 行) { await db.<表>.update/delete(...) }` と、`await Promise.all(行.map((x) => db.<表>.update/delete(...)))` と、`await Promise.all([書き込み, ...])` を書き込みとして数えます。最後の文は書き込みにします。書き込みごとに、それより前の書き込みでない文を権限の確認として訳します。for と map の書き込みは、確認の後で読んだ行のどれにも書く書き込みになります。`await db.transaction(async () => { ... })` の 1 文で包んであればその中を読みます。
 
 モデルの環境はサーバー部が読む表の行を消します。条件で読む真偽値も切り替えます。これでメンバーを外すことと編集権限を外すことを表します。書き込みはどの利用者がどの props で書いても扱います。authority の再生と同じくサーバー部が今の状態で通れば書き込みが通ります。
 
@@ -138,25 +138,32 @@ async の関数とサーバー部で訳す文:
 - `const x = await 関数(...)` と `await 関数(...)`
 - `const x = db.<表>.ref(id)` と `const x = 式`
 - `const [x] = await db.<表>.findMany(...)`
+- `const [a, b] = await Promise.all([...])` と `await Promise.all([...])`。要素は順に待つのと同じに訳します。名前で受けない要素も権限の確認として訳します。要素は配列の literal で書きます
+- `純粋関数(...)` の文
 - `if (条件) forbidden()` と `if (条件) return 式` と `return 式`
 - `if (条件) throw new X(...)` (`forbidden()` でない throw)。入力の検査とみなします。条件の訳せる部分 (`||` の項) だけで拒否します。訳せない部分では throw しないとみなし、生成器の出力とモデルの頭に「対象外」として書きます。書き込みが通る道が増えるだけなので、権限の誤りを見落としません。
 
 純粋関数で訳す文:
 
-- `const x = 式`
-- then の枝で必ず return する `if` とその `else`
+- `const x = 式` と `純粋関数(...)` の文
+- then の枝で必ず return か throw する `if` とその `else`
 - `return 式`
+- `throw` と `if (条件) throw` と `forbidden()`。値 `Thrown` になり、呼ぶ側の文が拒否します。throw の条件の訳せない部分は入力の検査と同じく対象外にします
+
+throw しうる純粋関数は文の頭 (`const x = f(...)`、`f(...);`、`return f(...)`) でだけ呼べます。式の中で呼ぶと停止します。
 
 訳す式:
 
 - 名前と文字列と数と真偽値と `null` と `undefined`
 - `!` `&&` `||` `??` `===` `!==` `==` `!=` と三項演算子
+- 数どうしの `<` `<=` `>` `>=` `+` `-`。数は数の literal と integer のフィールドと `.length`
+- findMany の答えと配列の literal の `.length`。モデルの行は seed より増えないので、seed の行の数を超える上限は試されません。上限を確かめるなら seed の行を上限まで置きます
 - 配列の literal (最上位の `const` を含む) と、その `find((x) => 式)` `some((x) => 式)` `includes(値)`
 - `a.b` と `a?.b` と `[0]` とオブジェクトの literal
 - 純粋関数の呼び出し
 - `await db.<表>.get(id)` と `await db.<表>.findMany({ where })`
 
-拒否する形の例: `switch` `while` `try`。書き込みの for 以外の `for`。`Promise.all` や `map` の中の書き込み。`let` と `var`。アロー関数や値として export した関数。再帰。既定値や残りの引数。オブジェクトの分割代入。`[0]` 以外の添字。`<` などの比べ。式の中の `await` 付きの関数の呼び出し。
+拒否する形の例: `switch` `while` `try`。書き込みの for 以外の `for`。`await` の無い `map` や `forEach` の中の書き込み。for と map の中の insert。`let` と `var`。アロー関数や値として export した関数。再帰。既定値や残りの引数。オブジェクトの分割代入。`[0]` 以外の添字。文字列の `.length` と文字列の大小の比べ。式の中の `await` 付きの関数の呼び出し。
 
 関数の引数の型は書かれた注釈ではなく呼ぶ側の値から決めます。User は `id` だけを持つ値です。
 
