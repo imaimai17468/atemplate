@@ -86,6 +86,8 @@ test('setter-write-check: 読み取り権限しか確認しない setter を検�
   const found = lint('setter-write-check', { 'src/features/settings/note.reactive.tsx': EDITOR('await requireProjectAccess(user, projectId);') });
   assert.equal(found.length, 1);
   assert.match(found[0]?.message ?? '', /setNote/);
+  // 名前で判定するので、どの名前がチェックとみなされるかをメッセージで示す。
+  assert.match(found[0]?.message ?? '', /assert\(Can\(Edit\|Write/);
   const conditional = EDITOR('const access = await requireProjectAccess(user, projectId);\n  if (!access.canEdit) forbidden();');
   assert.equal(lint('setter-write-check', { 'src/features/settings/note.reactive.tsx': conditional }).length, 0);
   assert.equal(
