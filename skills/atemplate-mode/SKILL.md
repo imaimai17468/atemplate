@@ -55,7 +55,7 @@ poteto-mode の Non-negotiables に次を追加します。
 | [live-sync-debug](playbooks/live-sync-debug.md) | 更新が届かない、戻る、ずれる |
 | [compiler-refusal](playbooks/compiler-refusal.md) | コンパイラが拒否した |
 | [data-model](playbooks/data-model.md) | テーブルや Drizzle や D1 を変える |
-| [ship](playbooks/ship.md) | build・preview・deploy の各段で同じ検証を通す |
+| [ship](playbooks/ship.md) | build・本番の形での起動・deploy の各段で同じ検証を通す |
 | [upgrade](playbooks/upgrade.md) | バージョンを上げる |
 | [perf](playbooks/perf.md) | 描画と動的サイトの上限に対して計測する |
 

@@ -19,10 +19,10 @@ Preconditions: アプリの依存関係がインストールされている。Up
 - 実行: `atemplate verify arkor --app <アプリ>` → `ok arkor` で終了コード 0。
 - ビルド済みのものを検査: `atemplate verify arkor --app <アプリ> --dir <アプリ>/.arkor`。CI で作成した `.arkor/` を配布前に検査するときに使います。
 
-## ローカル・プレビュー・本番で同じ結果か
+## ローカル・本番の形・本番で同じ結果か
 
-- 画面の検証（`two-users` `matrix` `limits`）は `--url <base>` で launch していないインスタンスを対象にできます。プレビューや本番の URL を渡し、ローカルと同じ結果になるかを比べます。
-- プレビュー（`upwind preview`）とデプロイ（`upwind deploy`、`upwind rollback`）は Upwind の main にしかありません（`U:resources/release-status.md`）。インストールされているバージョンで使えるかを `atemplate doctor` で確認します。
+- 画面の検証（`two-users` `matrix` `limits`）は `--url <base>` で launch していないインスタンスを対象にできます。本番の形で起動したインスタンスや本番の URL を渡し、ローカルと同じ結果になるかを比べます。
+- 本番の形は `next start` と reactive-state の Node の authority です。`upwind preview` と `upwind deploy` はこのスタックでは使えません。理由と起動の手順は ship のプレイブックにあります。
 - 本番へのデプロイとロールバックは取り消しにくい操作です。オペレーターが手で行い、その後に `--url` で同じ検証を実行します。ロールバックの後にも実行し、前のバージョンの結果に戻ることを確認します。
 
 ## Gotchas
