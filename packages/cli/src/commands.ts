@@ -53,8 +53,10 @@ export function planAll(app: string, values: Values): string[] {
   if (Array.isArray(raw.twoUsers) && raw.twoUsers.length > 0) plan.push('two-users');
   if (Array.isArray(raw.matrix) && raw.matrix.length > 0) plan.push('matrix');
   if (Array.isArray(raw.limits) && raw.limits.length > 0) plan.push('limits');
-  if (values['skip-build'] === true) return plan.filter((name) => !['bundle', 'ppr', 'arkor'].includes(name));
-  return plan;
+  const skip = new Set(typeof values.skip === 'string' ? values.skip.split(',').map((name) => name.trim()) : []);
+  const kept = plan.filter((name) => !skip.has(name));
+  if (values['skip-build'] === true) return kept.filter((name) => !['bundle', 'ppr', 'arkor'].includes(name));
+  return kept;
 }
 
 export const COMMANDS: Record<string, Command> = {
@@ -114,15 +116,23 @@ export const COMMANDS: Record<string, Command> = {
   ready: {
     summary: 'push の前に全検証を実行し、通った内容を記録する（pre-push フックが照合する）',
     help: [
-      '使い方: atemplate ready [--app <dir>]',
+      '使い方: atemplate ready [--app <dir>] [--full] [--port <port>]',
       '',
       'pnpm check、pnpm build、atemplate verify、atemplate verify formal を順に実行する。',
       'すべて通り、実行の前後で作業ツリーが変わっていなければ .atemplate/passed/<tree>.json に記録する。',
       'pre-push フック（atemplate prepush）は、push するコミットの内容にこの記録があるかを照合する。',
+      '',
+      '全段が通った記録からの変更が、src/ の外の Markdown、テスト、タグの間の文言だけなら、',
+      'two-users・matrix・limits と形式検証を省く（軽い ready）。省いた段と理由は記録の skipped に残る。',
+      '判定できないときはすべて実行する。--full は判定せずにすべて実行する。CI は常にすべて実行する。',
+      '--port は atemplate verify が起動する reactive dev のポート（既定 3100）。',
     ].join('\n'),
-    options: { app: { type: 'string' } },
+    options: { app: { type: 'string' }, full: { type: 'boolean' }, port: { type: 'string' } },
     run(values) {
-      return ready(path.resolve(text(values, 'app', process.cwd())));
+      return ready(path.resolve(text(values, 'app', process.cwd())), {
+        full: values.full === true,
+        ...(typeof values.port === 'string' ? { port: values.port } : {}),
+      });
     },
   },
   prepush: {
@@ -211,9 +221,10 @@ export const COMMANDS: Record<string, Command> = {
   verify: {
     summary: '検証を実行する（doctor / two-users ほか）',
     help: [
-      '使い方: atemplate verify [<check>] [--app <dir>] [--url <base>] [--out <dir>] [--only <id>] [--base <ref>]',
+      '使い方: atemplate verify [<check>] [--app <dir>] [--url <base>] [--out <dir>] [--only <id>] [--base <ref>] [--skip <check,...>]',
       '',
       '<check> を省略すると設定にある検証をすべて実行する。起動中のインスタンスが無ければ起動し、最後に停止する。',
+      '--skip は省略時の全検証から除く検証（atemplate ready の軽い実行が使う）。',
       '',
       '検証:',
       '  doctor      起動中のインスタンスが検証に使えるかを読み取りだけで確認する',
@@ -231,6 +242,7 @@ export const COMMANDS: Record<string, Command> = {
       base: { type: 'string' },
       port: { type: 'string' },
       'skip-build': { type: 'boolean' },
+      skip: { type: 'string' },
       json: { type: 'boolean' },
     },
     async run(values, positionals) {
@@ -243,7 +255,8 @@ export const COMMANDS: Record<string, Command> = {
       }
       if (check === 'formal') return runFormal(app);
       const names = check === 'all' ? planAll(app, values) : [check];
-      const unknown = names.find((name) => VERIFIERS[name] === undefined);
+      const skipped = typeof values.skip === 'string' ? values.skip.split(',').map((name) => name.trim()) : [];
+      const unknown = [...names, ...skipped].find((name) => VERIFIERS[name] === undefined);
       if (unknown !== undefined) {
         console.error(`知らない検証: ${unknown}。atemplate verify --help`);
         return 2;
