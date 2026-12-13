@@ -48,7 +48,7 @@ reactive-state のアプリでは、テストに合格しても、別のタブ�
 
 ## 制約
 
-- 依存のバージョンは固定（Next.js 16.4.5、React 19.3.1、Upwind 0.4.0。reactive-state と pstack は `atemplate/stack.json` に記載のコミット）
+- 依存のバージョンは固定（Next.js 16.4.5、React 19.3.1、Upwind 0.5.0。reactive-state と pstack は `atemplate/stack.json` に記載のコミット）
 - reactive-state と Upwind はどちらも 1.0 より前のバージョン
 - `pnpm atemplate upgrade` で更新するのは、`atemplate/managed.json` に記載の管理ファイルのみ。アプリケーションで変更した箇所は 3-way マージで保持
 

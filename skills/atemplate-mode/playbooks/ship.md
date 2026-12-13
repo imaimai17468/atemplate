@@ -2,7 +2,7 @@
 
 **デプロイとロールバックは取り消しにくいので、オペレーターが行います。** エージェントは各段の検証を用意して実行します。
 
-このスタックの本番の形は、`upwind build` の成果物を `next start` で配り、reactive-state の Node の authority を同じマシンで動かす形です。`upwind preview` と `upwind deploy` は使えません。インストールしている Upwind 0.4.0 にはこの 2 つのコマンドが無く、0.5.0 でも自前の Durable Object を持つビルドを拒否します（`U:storage/durable-objects.md` の Where they run）。reactive-state の authority の Durable Object は Upwind に登録されず、`.arkor/` に入りません。そのまま Cloudflare に配ると、すべての呼び出しが `AUTHORITY_NOT_CONFIGURED`（503）になります（`R:guides/deployment.md` の Running the authority）。
+このスタックの本番の形は、`upwind build` の成果物を `next start` で配り、reactive-state の Node の authority を同じマシンで動かす形です。`upwind preview` と `upwind deploy` は使えません。Upwind 0.5.0 のこの 2 つのコマンドは、Upwind に登録した Durable Object を持つビルドを拒否します（`U:storage/durable-objects.md` の Where they run）。reactive-state の authority の Durable Object は Upwind に登録されず、`.arkor/` に入りません。そのまま Cloudflare に配ると、すべての呼び出しが `AUTHORITY_NOT_CONFIGURED`（503）になります（`R:guides/deployment.md` の Running the authority）。
 
 1. `R:guides/deployment.md` を読みます。デモのサインインを自分のセッションに替えたかを確認します。
 2. ローカル: `pnpm check` と `pnpm build` と `pnpm atemplate verify` を通します。`ppr` と `arkor` で、意図せず動的になったルートや配布物の秘密が無いことを見ます。

@@ -10,6 +10,6 @@ reactive-state も Upwind も 1.0 前で、main はインストールされて�
 
 - ドキュメントのベース URL は、AGENTS.md の atemplate の節にある URL と同じコミットのものを使います。バージョンを上げた後は `pnpm atemplate doctor` で確かめます。
 - reactive-state は atemplate が固定したコミットのページを読みます。
-- Upwind 0.4.0 はタグにドキュメントが無いので main を読み、Next release の印が付いた節は使いません。
+- Upwind は `atemplate doctor` が出力するタグのページを読みます。0.5.0 のタグの文書はリリースの前に書かれたため、Next release の印が付いたものも 0.5.0 に入っています。
 - Next.js は `node_modules/next/dist/docs/` を読みます（Next.js が AGENTS.md に書く規則）。
 - バージョンを上げたら **Upgrade** のプレイブックで読み直します。

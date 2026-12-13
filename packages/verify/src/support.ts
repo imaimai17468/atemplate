@@ -35,9 +35,9 @@ export const SUPPORT = {
     ],
     repository: 'arkorlab/upwind',
     docsPath: 'web-site/src/content/docs',
-    /** Next.js 16.5 を 0.4.0 のアダプタはビルドできない（release-status.md）。 */
+    /** 0.4.0 のアダプタは Next.js 16.5 をビルドできない。0.5.0 は 16.2 から 16.5 をビルドする（release-status.md）。 */
     nextBelowForOldAdapter: { adapterBelow: '0.5.0', nextBelow: '16.5.0' },
-    source: 'https://raw.githubusercontent.com/arkorlab/upwind/main/web-site/src/content/docs/resources/release-status.md',
+    source: 'https://raw.githubusercontent.com/arkorlab/upwind/v0.5.0/web-site/src/content/docs/resources/release-status.md',
   },
   pstack: {
     tested: '0.15.51',

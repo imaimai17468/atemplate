@@ -121,10 +121,18 @@ test('Upwind 0.4.0 のアダプタと Next.js 16.5 の組み合わせを失敗�
   assert.match(report.docs.upwind?.note ?? '', /Next release/);
 });
 
-test('Upwind 0.5.0 はタグのドキュメントを読む', () => {
+test('Upwind 0.5.0 はタグのドキュメントを読み、Next release の印が 0.5.0 に入っていると知らせる', () => {
   const { app, home } = fixture({ ...GOOD, upwind: '0.5.0', '@stayingupwind/adapter': '0.5.0' });
   const report = doctor({ app, home, nodeVersion: '24.15.0' });
   assert.equal(report.docs.upwind?.base, 'https://raw.githubusercontent.com/arkorlab/upwind/v0.5.0/web-site/src/content/docs/');
+  assert.match(report.docs.upwind?.note ?? '', /0\.5\.0 に入っている/);
+});
+
+test('Upwind 0.5.0 のアダプタは Next.js 16.5 との組み合わせを失敗にしない', () => {
+  const { app, home } = fixture({ ...GOOD, next: '16.5.1', upwind: '0.5.0', '@stayingupwind/adapter': '0.5.0' });
+  const report = doctor({ app, home, nodeVersion: '24.15.0' });
+  assert.equal(statusOf(report, 'upwind-next'), undefined);
+  assert.equal(statusOf(report, 'upwind'), 'ok');
 });
 
 test('pstack が無ければ失敗にしてインストール方法を出力する', () => {

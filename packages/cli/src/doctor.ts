@@ -166,9 +166,19 @@ function reactiveStateDocs(app: string, installed: string | null): { docs: DocsR
   };
 }
 
-/** Upwind のドキュメントは v0.5.0 のタグから web-site にある。それより前は main を読み、Next release の印を見る。 */
+/**
+ * Upwind のドキュメントは v0.5.0 のタグから web-site にある。それより前は main を読み、Next release の印を見る。
+ * v0.5.0 のタグの文書はリリースの前に書かれたため、0.5.0 に入ったものに Next release の印が付いている。
+ */
 function upwindDocs(version: string): DocsRef {
   const { repository, docsPath } = SUPPORT.upwind;
+  if (version === '0.5.0') {
+    return {
+      ref: `v${version}`,
+      base: rawBase(repository, `v${version}`, docsPath),
+      note: 'v0.5.0 のタグの文書は 0.4.0 を現行として書かれている。Next release の印が付いた節と項目も 0.5.0 に入っている（resources/release-status.md）。',
+    };
+  }
   if (atLeast(version, '0.5.0')) {
     return { ref: `v${version}`, base: rawBase(repository, `v${version}`, docsPath) };
   }
@@ -206,7 +216,7 @@ function checkUpwind(app: string, installed: Record<string, string | null>, next
       id: 'upwind-next',
       status: 'fail',
       message: `@stayingupwind/adapter ${adapter} は Next.js ${next} をビルドできない`,
-      fix: `next を 16.4.5 に固定する。出典: ${SUPPORT.upwind.source}`,
+      fix: `upwind と @stayingupwind/* を 0.5.0 以上に上げるか、next を 16.4.5 に固定する。出典: ${SUPPORT.upwind.source}`,
     });
   }
   const primary = versions[0]?.[1] ?? '0.0.0';
