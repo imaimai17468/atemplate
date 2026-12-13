@@ -39,12 +39,22 @@ export function alive(pid: number): boolean {
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 最初のページが 200 を返し、authority が動き出すまで待つ。最初のコンパイルは遅いので長めに待つ。 */
-export async function waitReady(url: string, log: string, timeoutMs: number): Promise<void> {
+/** 起動できないことがログから分かる失敗。待っても変わらないので、すぐに止める。 */
+const FATAL = /EADDRINUSE|Failed to start server/;
+
+/**
+ * 最初のページが 200 を返し、authority が動き出すまで待つ。最初のコンパイルは遅いので長めに待つ。
+ * pid を渡すと、そのプロセスが終わった時点で待つのをやめる。
+ */
+export async function waitReady(url: string, log: string, timeoutMs: number, pid?: number): Promise<void> {
   const until = Date.now() + timeoutMs;
   let last = '';
   while (Date.now() < until) {
     const text = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    if (FATAL.test(text) || (pid !== undefined && !alive(pid))) {
+      const port = /EADDRINUSE/.test(text) ? `ポートが使用中。--port か環境変数 ATEMPLATE_PORT で別のポートを指定する。\n` : '';
+      throw new Error(`${url} の起動に失敗した。${port}ログの末尾:\n${text.split('\n').slice(-20).join('\n')}`);
+    }
     if (/authority http:\/\//.test(text)) {
       try {
         const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
@@ -104,7 +114,7 @@ export async function launch(options: LaunchOptions): Promise<LaunchState> {
   };
   writeFileSync(statePath(app), `${JSON.stringify(state, null, 2)}\n`);
   try {
-    await waitReady(`${state.url}/`, log, options.timeoutMs ?? 240_000);
+    await waitReady(`${state.url}/`, log, options.timeoutMs ?? 240_000, child.pid);
   } catch (error) {
     stop(app);
     throw error;

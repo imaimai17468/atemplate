@@ -41,7 +41,7 @@ Preconditions: `atemplate launch --fresh` 済み。`.atemplate/verify.json` の 
 ```
 
 - 自前のサインインのアプリは `storageState`（Playwright の保存したクッキー）を使います。パスは `.atemplate/` の親からの相対です。
-- `{value}` は書くたびに一意の文字列に置き換わります。`action` は `fill` `click` `check` `uncheck` `select` です。
+- `{value}` は書くたびに一意の文字列に置き換わります。`action` は `fill` だけです。一意な文字列が届いたかで確かめるためです。選択欄で書く値（状態や種別）の権限は matrix の `select` で確かめます。
 - writers と readers は合わせて 2 人以上にします。1 人では届いたことの証拠になりません。
 
 - 実行: `atemplate verify two-users --app <アプリ>` → 各タブの行が `ok` で終了コード 0。
@@ -51,6 +51,5 @@ Preconditions: `atemplate launch --fresh` 済み。`.atemplate/verify.json` の 
 ## Gotchas
 
 - 最初のページ表示はコンパイルで遅いです。launch が待つので、launch を飛ばして `--url` だけで始めるとタイムアウトしやすくなります。
-- 値が数値や真偽値で画面に出ない操作は、届いたかを文字で確認できません。文字が変わる要素を選びます。
 - 拒否された人が公開ページで同じ値を正当に見られることがあります。fixture では公開ボードが todo のタイトルを誰にでも見せます。`path` は権限で守られたページにします。
 - fixture に不具合を入れるには `src/permissions.ts` の `if (!owner && membership === undefined) forbidden();` を消します。carol の行が FAIL になります。

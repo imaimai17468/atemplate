@@ -175,7 +175,8 @@ const builds = new Map<string, string>();
 export function arkorDir(app: string, given: string | undefined, log: (line: string) => void): string {
   if (given !== undefined) return path.resolve(given);
   const cached = builds.get(app);
-  if (cached !== undefined) return cached;
+  // removeBuildCopies で消した写しは使わない。
+  if (cached !== undefined && existsSync(cached)) return cached;
   const copy = buildCopy(app, log, { sourceMaps: false });
   const dir = path.join(copy, '.arkor');
   builds.set(app, dir);

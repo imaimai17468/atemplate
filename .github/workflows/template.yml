@@ -43,6 +43,10 @@ jobs:
         run: pnpm atemplate doctor
       - working-directory: ${{ env.APP }}
         run: pnpm check
+      # 整形が管理ファイルや生成物を書き換えると、doctor が改変と報告し、エージェントが戻す手間を負う。
+      - name: 生成直後のアプリは整形済み
+        working-directory: ${{ env.APP }}
+        run: pnpm fmt --check
       - name: "壊した版で落ちる（lint: 権限チェックを transaction の外へ）"
         working-directory: ${{ env.APP }}
         run: |
@@ -84,6 +88,15 @@ jobs:
           if cmp -s src/features/todos/todos.authz.ts /tmp/authz.ts; then echo "壊す箇所が見つからない"; exit 1; fi
           if pnpm atemplate verify formal; then echo "壊したバージョンで通ってしまった"; exit 1; fi
           cp /tmp/authz.ts src/features/todos/todos.authz.ts
+      # エージェントが起動した next dev は AGENTS.md に追記する。CLAUDECODE でエージェントとして起動させて確かめる。
+      - name: ビルドと検証の後も、作業ツリーが最初のコミットから変わらない
+        working-directory: ${{ env.APP }}
+        env:
+          CLAUDECODE: '1'
+        run: |
+          pnpm atemplate verify two-users
+          git status --porcelain
+          test -z "$(git status --porcelain)"
       - name: 生成したアプリに CI のワークフローがある
         working-directory: ${{ env.APP }}
         run: test -f .github/workflows/atemplate.yml

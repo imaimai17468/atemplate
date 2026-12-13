@@ -19,7 +19,15 @@ export default defineConfig({
       ...(ultracite.ignorePatterns ?? []),
       ".next/**",
       ".reactive/**",
-      "atemplate/vendor/**",
+      "src/app/api/reactive-state/**",
+      // 管理ファイルと atemplate rules の出力。整形すると atemplate doctor が改変と報告し、upgrade で衝突する。
+      "atemplate/**",
+      ".agents/**",
+      ".claude/**",
+      ".cursor/**",
+      ".github/workflows/atemplate.yml",
+      "AGENTS.md",
+      "CLAUDE.md",
     ],
   },
   run: {

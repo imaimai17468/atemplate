@@ -15,12 +15,14 @@ export type UserAuth =
   | { readonly kind: 'storageState'; readonly file: string }
   | { readonly kind: 'anonymous' };
 
-export type Action = 'fill' | 'click' | 'check' | 'uncheck' | 'select';
+export type Action = 'fill' | 'select';
 
 export interface WriteStep extends Handle {
   readonly action: Action;
-  /** `{value}` は検証ごとの一意な文字列に置き換える。 */
+  /** fill で入れる文字列。`{value}` は検証ごとの一意な文字列に置き換える。 */
   readonly value?: string;
+  /** select で選ぶ選択肢の value。書くたびに今の値と違うものを選び、選択欄の値で届いたかを確かめる。 */
+  readonly values?: readonly string[];
 }
 
 export interface TwoUsersScenario {
@@ -84,17 +86,34 @@ export function handle(value: unknown, where: string): Handle {
   };
 }
 
-const ACTIONS: readonly Action[] = ['fill', 'click', 'check', 'uncheck', 'select'];
+const ACTIONS: readonly Action[] = ['fill', 'select'];
 
+/**
+ * 書き込みは、書いた値が書ける人の画面に届いたかで確かめる。
+ * fill は一意な文字列で、select は選択欄の値で確かめる。click・check・uncheck は届いたことを確かめられないので受け付けない。
+ */
 export function writeStep(value: unknown, where: string): WriteStep {
   const base = handle(value, where);
   const json = value as Json;
   const action = json.action ?? 'fill';
-  if (!ACTIONS.includes(action as Action)) throw new ConfigError(`${where}.action は ${ACTIONS.join(' / ')} のどれか`);
-  const step: WriteStep = { ...base, action: action as Action };
-  if (json.value !== undefined) return { ...step, value: str(json.value, `${where}.value`) };
-  if (action === 'fill' || action === 'select') throw new ConfigError(`${where}.value が必要`);
-  return step;
+  if (!ACTIONS.includes(action as Action)) {
+    throw new ConfigError(
+      `${where}.action は ${ACTIONS.join(' / ')} のどれか。書いた値が届いたかを確かめられる操作だけを使う（状態や種別は select と values で書く）`,
+    );
+  }
+  if (action === 'select') {
+    const values = strings(json.values, `${where}.values`);
+    if (new Set(values).size < 2) {
+      throw new ConfigError(`${where}.values に選択肢の value を 2 つ以上書く。書くたびに今の値と違うものを選んで届いたかを確かめる`);
+    }
+    return { ...base, action, values };
+  }
+  if (json.value === undefined) throw new ConfigError(`${where}.value が必要`);
+  const fill = str(json.value, `${where}.value`);
+  if (!fill.includes('{value}')) {
+    throw new ConfigError(`${where}.value に {value} を含める。検証ごとの一意な文字列で届いたかを確かめる`);
+  }
+  return { ...base, action: 'fill', value: fill };
 }
 
 function user(value: unknown, where: string, base: string): UserAuth {
@@ -125,13 +144,19 @@ export function parseConfig(json: unknown, file: string): VerifyConfig {
     if (writers.length + readers.length < 2) {
       throw new ConfigError(`${where} は writers と readers を合わせて 2 人以上にする。1 人では届いたことの証拠にならない`);
     }
+    const write = writeStep(item.write, `${where}.write`);
+    if (write.action !== 'fill') {
+      throw new ConfigError(
+        `${where}.write は fill にする。two-users は一意な文字列が読める人の全タブに届き、拒否された人に届かないかを調べる。選択欄の権限は matrix で確かめる`,
+      );
+    }
     return {
       id: str(item.id, `${where}.id`),
       path: str(item.path, `${where}.path`),
       writers,
       readers,
       denied,
-      write: writeStep(item.write, `${where}.write`),
+      write,
       timeoutMs: typeof item.timeoutMs === 'number' ? item.timeoutMs : 15_000,
     };
   });

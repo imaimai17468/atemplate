@@ -115,19 +115,32 @@ export async function perform(page: Page, step: WriteStep, value: string): Promi
     case 'fill':
       await target.fill(value);
       return;
-    case 'click':
-      await target.click();
-      return;
-    case 'check':
-      await target.check();
-      return;
-    case 'uncheck':
-      await target.uncheck();
-      return;
     case 'select':
       await target.selectOption(value);
       return;
   }
+}
+
+/** select で次に選ぶ値。今の値と違う最初の選択肢にし、書くたびに値が変わるようにする。 */
+export async function nextChoice(page: Page, step: WriteStep): Promise<string> {
+  const current = await locate(page, step).first().inputValue();
+  const next = (step.values ?? []).find((each) => each !== current);
+  if (next === undefined) throw new Error(`${step.name} の values に今の値（${current}）以外の選択肢が無い`);
+  return next;
+}
+
+/** 書く要素の値が value になるまで待つ。select の書き込みが届いたかを確かめる。 */
+export async function waitValue(page: Page, step: WriteStep, value: string, timeoutMs: number): Promise<boolean> {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    try {
+      if ((await locate(page, step).first().inputValue({ timeout: 1_000 })) === value) return true;
+    } catch {
+      // 要素がまだ描かれていない。
+    }
+    await page.waitForTimeout(200);
+  }
+  return false;
 }
 
 /** 画面に見えている文字と入力欄の値に token があるか。 */

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ParseArgsOptionsConfig } from 'node:util';
 
-import { alive, createFixture, instanceDoctor, launch, loadConfig, readLaunch, runId, stop, VERIFIERS } from '@atemplate/verify';
+import { alive, createFixture, instanceDoctor, launch, loadConfig, readLaunch, removeBuildCopies, runId, stop, VERIFIERS } from '@atemplate/verify';
 
 import { doctor, failed, formatReport } from './doctor.ts';
 import { runFormal } from './formal.ts';
@@ -18,6 +18,26 @@ export interface Command {
   readonly help: string;
   readonly options: ParseArgsOptionsConfig;
   readonly run: (values: Values, positionals: readonly string[]) => Promise<number> | number;
+}
+
+function portFrom(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const port = env[name];
+  if (port === undefined || port === '') return undefined;
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65_535) {
+    throw new Error(`${name} が 1〜65535 の数ではない: ${port}`);
+  }
+  return port;
+}
+
+/** 検証用に起動するポート。同じ機械で複数のアプリを検証するとき、環境変数で重ならないようにする。 */
+export function defaultPort(env: NodeJS.ProcessEnv = process.env): string {
+  return portFrom(env, 'ATEMPLATE_PORT') ?? '3100';
+}
+
+/** authority のポート。無ければ launch がアプリのポート + 1000 にする。 */
+export function authorityPort(env: NodeJS.ProcessEnv = process.env): { readonly authorityPort?: number } {
+  const port = portFrom(env, 'ATEMPLATE_AUTHORITY_PORT');
+  return port === undefined ? {} : { authorityPort: Number(port) };
 }
 
 export function text(values: Values, key: string, fallback: string): string {
@@ -126,7 +146,7 @@ export const COMMANDS: Record<string, Command> = {
       '全段が通った記録からの変更が、src/ の外の Markdown、テスト、タグの間の文言だけなら、',
       'two-users・matrix・limits と形式検証を省く（軽い ready）。省いた段と理由は記録の skipped に残る。',
       '判定できないときはすべて実行する。--full は判定せずにすべて実行する。CI は常にすべて実行する。',
-      '--port は atemplate verify が起動する reactive dev のポート（既定 3100）。',
+      '--port は atemplate verify が起動する reactive dev のポート（既定は環境変数 ATEMPLATE_PORT、無ければ 3100）。',
     ].join('\n'),
     options: { app: { type: 'string' }, full: { type: 'boolean' }, port: { type: 'string' } },
     run(values) {
@@ -194,6 +214,8 @@ export const COMMANDS: Record<string, Command> = {
     help: [
       '使い方: atemplate launch [--app <dir>] [--port 3100] [--fresh]',
       '',
+      '--port を省略すると環境変数 ATEMPLATE_PORT、それも無ければ 3100 を使う。authority は ATEMPLATE_AUTHORITY_PORT、無ければ --port + 1000。',
+      '',
       '使える状態は GET / が 200 を返し authority が動き出したときとする。',
       '--fresh は .data/authority を削除して seed から再作成する。',
       '同じアプリで 2 つ以上は起動しない。停止は atemplate cleanup で行う。',
@@ -202,7 +224,8 @@ export const COMMANDS: Record<string, Command> = {
     async run(values) {
       const state = await launch({
         app: text(values, 'app', process.cwd()),
-        port: Number(text(values, 'port', '3100')),
+        port: Number(text(values, 'port', defaultPort())),
+        ...authorityPort(),
         fresh: values.fresh === true,
       });
       console.log(JSON.stringify(state, null, 2));
@@ -226,6 +249,7 @@ export const COMMANDS: Record<string, Command> = {
       '',
       '<check> を省略すると設定にある検証をすべて実行する。起動中のインスタンスが無ければ起動し、最後に停止する。',
       '--skip は省略時の全検証から除く検証（atemplate ready の軽い実行が使う）。',
+      '起動するポートは --port、環境変数 ATEMPLATE_PORT、3100 の順に決める。atemplate ready もこの環境変数に従う。',
       '',
       '検証:',
       '  doctor      起動中のインスタンスが検証に使えるかを読み取りだけで確認する',
@@ -270,7 +294,8 @@ export const COMMANDS: Record<string, Command> = {
       const launchedHere = needsBrowser && typeof values.url !== 'string' && (running === null || !alive(running.pid));
       if (launchedHere) {
         log('検証用に reactive dev を起動する');
-        await launch({ app, port: Number(text(values, 'port', '3100')), fresh: true });
+        await launch({ app, port: Number(text(values, 'port', defaultPort())),
+        ...authorityPort(), fresh: true });
       }
       const options = check === 'all' && typeof values.base !== 'string' && isGitRepo(app) ? { ...values, base: 'HEAD' } : values;
       let ok = true;
@@ -285,6 +310,7 @@ export const COMMANDS: Record<string, Command> = {
         }
       } finally {
         if (launchedHere) stop(app);
+        removeBuildCopies();
       }
       if (values.json === true) console.log(JSON.stringify(data, null, 2));
       if (names.length > 1) console.log(`${ok ? 'ok  ' : 'FAIL'} atemplate verify: ${names.join(', ')}（証拠: ${out}）`);

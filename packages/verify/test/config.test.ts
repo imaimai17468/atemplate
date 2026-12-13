@@ -66,3 +66,30 @@ test('write があるのに書ける人がいない matrix を断る', () => {
   };
   assert.throws(() => parseConfig(json, FILE), /書き込めるユーザーがいない/);
 });
+
+const matrixWith = (write: unknown): unknown => ({
+  users: { alice: { button: 'A' } },
+  matrix: [{ id: 'x', path: '/', read: { role: 'combobox', name: 'S' }, write, expect: { alice: 'write' } }],
+});
+
+test('select は values の選択肢を 2 つ以上要る', () => {
+  const ok = parseConfig(matrixWith({ role: 'combobox', name: 'S', action: 'select', values: ['todo', 'done'] }), FILE);
+  assert.deepEqual(ok.matrix[0]?.write?.values, ['todo', 'done']);
+  assert.throws(() => parseConfig(matrixWith({ role: 'combobox', name: 'S', action: 'select', value: 'done' }), FILE), /values に選択肢の value を 2 つ以上/);
+  assert.throws(() => parseConfig(matrixWith({ role: 'combobox', name: 'S', action: 'select', values: ['done', 'done'] }), FILE), /2 つ以上/);
+});
+
+test('届いたかを確かめられない操作と、{value} の無い fill は断る', () => {
+  for (const action of ['click', 'check', 'uncheck']) {
+    assert.throws(() => parseConfig(matrixWith({ role: 'button', name: 'B', action }), FILE), /fill \/ select のどれか/);
+  }
+  assert.throws(() => parseConfig(matrixWith({ role: 'textbox', name: 'T', value: '固定' }), FILE), /\{value\} を含める/);
+});
+
+test('two-users の select は断り、matrix を案内する', () => {
+  const json = {
+    users: { alice: { button: 'A' }, bob: { button: 'B' } },
+    twoUsers: [{ id: 'x', path: '/', writers: ['alice', 'bob'], write: { role: 'combobox', name: 'S', action: 'select', values: ['a', 'b'] } }],
+  };
+  assert.throws(() => parseConfig(json, FILE), /fill にする[\s\S]*matrix/);
+});

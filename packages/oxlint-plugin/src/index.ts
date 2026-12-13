@@ -295,6 +295,7 @@ const setterWriteCheck: Rule = {
                 `${setter.name as string} でフィールド ${text} に書くのに、サーバー部に書く権限のチェックがありません` +
                 `（呼んでいるもの: ${called.filter((name) => GUARDS.test(name)).join(', ') || '無し'}）。` +
                 '最初の useReactiveState の前で書き込み権限を確認します。authority は書き込みのたびにサーバー部を再実行するため、読み取り権限のチェックしか無いと、読み取れるユーザー全員が書き込めます。' +
+                `書く権限のチェックとみなすのは、名前が ${writeGuards.source} に合う関数の呼び出しか、can… や owner・admin の条件で forbidden() を呼ぶ if 文です。` +
                 '読む人と書く人で画面を分けるなら、親で権限を読んで読み取り用と編集用のコンポーネントを選びます。' +
                 `出典: ${DOCS}concepts/authorization.md`,
             });

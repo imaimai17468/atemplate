@@ -38,13 +38,22 @@ function run(app: string, name: string, command: string, args: readonly string[]
 
 const bin = (app: string, name: string): string => path.join(app, 'node_modules', '.bin', name);
 
-export function quickSteps(app: string, files: readonly string[], docsBase: string): Step[] {
+/** reactive-state の生成物。lint の対象外なので、渡すと lint が「対象のファイルが無い」で失敗する。 */
+export const GENERATED = ['.reactive/', 'src/app/api/reactive-state/'];
+
+/** 型検査の要否を決めるコードと、lint とテストに渡す手で書いたコード。 */
+export function codeFiles(files: readonly string[]): { readonly code: string[]; readonly written: string[] } {
   const code = files.filter((file) => /\.(ts|tsx|mts)$/.test(file) && !file.startsWith('atemplate/'));
+  return { code, written: code.filter((file) => !GENERATED.some((prefix) => file.startsWith(prefix))) };
+}
+
+export function quickSteps(app: string, files: readonly string[], docsBase: string): Step[] {
+  const { code, written } = codeFiles(files);
   const steps: Step[] = [];
-  if (code.length > 0) {
-    steps.push(run(app, 'typecheck', bin(app, 'tsgo'), ['--noEmit']));
-    steps.push(run(app, 'lint', bin(app, 'vp'), ['lint', ...code]));
-    steps.push(run(app, 'test', bin(app, 'vp'), ['test', 'related', ...code, '--run', '--passWithNoTests']));
+  if (code.length > 0) steps.push(run(app, 'typecheck', bin(app, 'tsgo'), ['--noEmit']));
+  if (written.length > 0) {
+    steps.push(run(app, 'lint', bin(app, 'vp'), ['lint', ...written]));
+    steps.push(run(app, 'test', bin(app, 'vp'), ['test', 'related', ...written, '--run', '--passWithNoTests']));
   }
   if (files.some((file) => file.startsWith('src/') || file.startsWith('.reactive/'))) {
     const compiled = runCompilerCheck(app);

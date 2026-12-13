@@ -42,6 +42,8 @@ Preconditions: `atemplate launch --fresh` 済み。`.atemplate/verify.json` に 
 - `expect` には users の全員を書きます。書いていない人がいると読み込みで失敗します。
 - 値は `none` `read` `write` です。`write` があるなら `write` の人が 1 人以上必要です。
 - サインインしていない人は `{ "anonymous": true }` です。
+- 選択欄で書く値（タスクの状態など）は `{ "role": "combobox", "name": "t1 の状態", "action": "select", "values": ["todo", "doing", "done"] }` と書きます。`values` は選択肢の value で、書くたびに今の値と違うものを選び、observer の選択欄がその値になったかで確かめます。値が一意でないため、読めない人の確認は要素が見えないことだけになります。
+- `action` は `fill` と `select` だけです。ボタンやチェックボックスの書き込みは届いたかを確かめられないため、書いた値が見える入力欄か選択欄を `write` にします。
 
 - 実行: `atemplate verify matrix --app <アプリ>` → 各行の期待と実際が同じで終了コード 0。
 - 行の notes に再送の結果と拒否された理由（`FORBIDDEN` `UNAUTHENTICATED` など）が出ます。

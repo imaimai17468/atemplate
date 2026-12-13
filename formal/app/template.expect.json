@@ -4,7 +4,12 @@
   "outsider": "carol",
   "scope": {
     "owner": { "table": "projects", "user": "ownerId" },
-    "member": { "table": "memberships", "user": "userId", "scope": "projectId", "flag": "canEdit" },
+    "member": {
+      "table": "memberships",
+      "user": "userId",
+      "scope": "projectId",
+      "flag": "canEdit"
+    },
     "of": { "projects": "id", "todos": "projectId", "memberships": "projectId" }
   },
   "roles": {

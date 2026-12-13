@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { DEFAULT_RULES, globToRegExp, normalizeSource, scanStatic } from '../src/bundle.ts';
+import { DEFAULT_RULES, globToRegExp, newBuildRoot, normalizeSource, removeBuildCopies, scanStatic } from '../src/bundle.ts';
 
 test('glob の ** は区切りをまたぎ * はまたがない', () => {
   assert.equal(globToRegExp('src/**/*.operations.ts').test('src/a/b/todos.operations.ts'), true);
@@ -53,4 +53,14 @@ test('入っていなければ通る', () => {
   const result = scanStatic(path.join(root, 'static'), app, DEFAULT_RULES, app);
   assert.equal(result.ok, true);
   assert.equal(result.scanned.sources, 1);
+});
+
+test('本番ビルドの写しは removeBuildCopies で消える。ATEMPLATE_KEEP_BUILDS=1 なら残す', () => {
+  const kept = newBuildRoot();
+  removeBuildCopies({ ATEMPLATE_KEEP_BUILDS: '1' });
+  assert.ok(existsSync(kept));
+  const other = newBuildRoot();
+  removeBuildCopies({});
+  assert.ok(!existsSync(kept));
+  assert.ok(!existsSync(other));
 });
