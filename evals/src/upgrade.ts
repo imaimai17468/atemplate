@@ -21,7 +21,7 @@ import { parseArgs } from 'node:util';
 
 import { upgrade } from '@atemplate/cli';
 
-import { copySkills, overBudget, pstackSkills, peeks, runAgent, stats, table, type Arm, type Outcome } from './run.ts';
+import { copySkills, overBudget, pstackSkills, peeks, runAgent, slim, stats, table, type Arm, type Outcome } from './run.ts';
 import type { Grade } from './tasks.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -235,6 +235,7 @@ async function main(): Promise<number> {
       const agent = runAgent(app, `/atemplate-mode ${PROMPT(to)}`, values.model ?? 'haiku', path.join(out, `upgrade-${arm}-${trial}.json`));
       const graded = grade(app, answer, to);
       const peeked = peeks(app);
+      slim(app);
       console.error(`[upgrade] ${arm} #${trial}: ${graded.pass ? 'pass' : 'fail'} ${graded.checks.filter((each) => !each.ok).map((each) => `${each.name}（${each.detail}）`).join(', ')}`);
       outcomes.push({ task: 'upgrade', arm, trial, grade: graded, agent, app, ...(peeked.length > 0 ? { peeked } : {}) });
       writeFileSync(path.join(out, 'outcomes.json'), `${JSON.stringify(outcomes, null, 2)}\n`);

@@ -189,6 +189,25 @@ export async function workspace(arm: Arm, guidance: string = ROOT): Promise<stri
 }
 
 /**
+ * 採点の済んだ作業場所から、作り直せる大きなディレクトリ（node_modules、.next）を消す。
+ * 作業場所は --regrade のために残すが、1 回あたり約 400MB あり、消さないとディスクが埋まる。
+ */
+export function slim(app: string): void {
+  for (const name of ['node_modules', '.next']) rmSync(path.join(app, name), { recursive: true, force: true });
+}
+
+/** slim で消した node_modules を、作業場所を作ったときと同じく土台から複製して戻す。 */
+export function restoreModules(app: string, base: string): void {
+  if (existsSync(path.join(app, 'node_modules'))) return;
+  cpSync(path.join(base, 'node_modules'), path.join(app, 'node_modules'), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+}
+
+/** 後で使わない作業場所を、workspace が作った一時ディレクトリごと消す。 */
+export function discard(app: string): void {
+  rmSync(path.dirname(app), { recursive: true, force: true });
+}
+
+/**
  * 作業場所の履歴を 1 つのコミットにまとめ、そのコミットを返す。
  * バグを仕込んだコミットが履歴に残ると、エージェントが git log から差分を読んで戻せてしまう。
  */
@@ -764,6 +783,7 @@ async function checkReady(): Promise<number> {
   const seconds = Math.round((Date.now() - started) / 1000);
   const changed = git(app, 'status', '--short');
   const ok = result.status === 0 && changed === '';
+  discard(app);
   console.log(`${ok ? 'ok  ' : 'FAIL'} atemplate ready: 終了コード ${result.status}、${seconds} 秒、作業ツリーの変更 ${changed === '' ? 'なし' : `\n${changed}`}`);
   if (result.status !== 0) console.log(`${result.stdout}\n${result.stderr}`.split('\n').filter((line) => /FAIL|Error|error/.test(line)).slice(0, 20).join('\n'));
   return ok ? 0 : 1;
@@ -786,6 +806,8 @@ async function calibrate(only: readonly string[] | undefined): Promise<number> {
     const broken = task.reference === undefined ? await prepare(null, true) : await prepare(task.reference.bad, true);
     const before = await task.grade(clean.app, clean.base, TOOLS);
     const after = await task.grade(broken.app, broken.base, TOOLS);
+    discard(clean.app);
+    discard(broken.app);
     const good = before.pass && !after.pass;
     ok &&= good;
     console.log(`${good ? 'ok  ' : 'FAIL'} ${task.id}: ${task.reference === undefined ? 'バグなし' : '正しい手本'} ${before.pass ? '通る' : '落ちる'}、${task.reference === undefined ? 'バグあり' : '誤った手本'} ${after.pass ? '通る' : '落ちる'}`);
@@ -806,6 +828,7 @@ async function regrade(out: string): Promise<number> {
       next.push(outcome);
       continue;
     }
+    restoreModules(outcome.app, await baseApp());
     const base = git(outcome.app, 'rev-list', '--max-parents=0', 'HEAD');
     const graded = await task.grade(outcome.app, base, TOOLS);
     if (graded.pass !== outcome.grade.pass) console.error(`[regrade] ${outcome.task} ${outcome.arm} #${outcome.trial}: ${outcome.grade.pass ? 'pass' : 'fail'} → ${graded.pass ? 'pass' : 'fail'}`);
@@ -896,6 +919,7 @@ export async function runTask(task: (typeof TASKS)[number], arm: Arm, trial: num
   const agent = runAgent(app, `${ENTRY[arm]}${task.prompt}`, model, path.join(out, `${task.id}-${arm}-${trial}.json`));
   const graded = await safeGrade(task, app, base);
   const peeked = peeks(app);
+  slim(app);
   console.error(`[run] ${task.id} ${arm} #${trial}: ${graded.pass ? 'pass' : 'fail'} ${graded.checks.filter((each) => !each.ok).map((each) => each.name).join(', ')}${peeked.length > 0 ? ` 測定のコードを参照: ${peeked.length} 件` : ''}`);
   return { task: task.id, arm, trial, grade: graded, agent, app, ...(peeked.length > 0 ? { peeked } : {}) };
 }
@@ -957,6 +981,7 @@ async function dryRun(task: (typeof TASKS)[number], arm: Arm, trial: number): Pr
   task.apply(app);
   const base = freshHistory(app);
   const graded = await safeGrade(task, app, base);
+  discard(app);
   console.error(`[dry] ${task.id}: ${graded.pass ? 'pass' : 'fail'}`);
   return { task: task.id, arm, trial, grade: graded, agent: { exit: 0, seconds: 0 }, app };
 }
