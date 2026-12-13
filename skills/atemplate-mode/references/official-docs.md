@@ -30,6 +30,5 @@ reactive-state の各ページには Copy prompt があります。作業がそ�
 | 上限とエラーコード | `R:reference/limits.md` `R:reference/error-codes.md` |
 | 設定と CLI | `R:reference/configuration.md` `R:reference/cli.md` `U:reference/configuration.md` `U:reference/cli.md` |
 | ビルドと配布物 | `R:guides/deployment.md` `U:concepts/build-output.md` `U:concepts/how-it-works.md` |
-| プレビューとデプロイ | `U:deploy/preview.md` `U:deploy/cloudflare.md` `U:deploy/deployments.md` `U:deploy/ci.md` |
-| Durable Object | `R:guides/deployment.md` `U:storage/durable-objects.md` |
+| 本番の形での起動、デプロイ、Durable Object | `R:guides/deployment.md` `U:storage/durable-objects.md` |
 | 動作の不具合 | `U:resources/troubleshooting.md` `U:develop/observability.md` |

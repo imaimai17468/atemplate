@@ -174,7 +174,7 @@ pstack の create-formal-verification-skill / maintain-formal-verification-skill
 | live-sync-debug | フレームとイベントの流れを追跡して原因を特定する |
 | compiler-refusal | 拒否を回避せず、コンポーネントを修正する |
 | data-model | テーブルや Drizzle、D1 を変更し、制約と上限を検証する |
-| ship | build・preview・deploy の各段で同じ検証を通す |
+| ship | build・本番の形での起動・deploy の各段で同じ検証を通す |
 | upgrade | バージョンを上げ、変更履歴を確認し、全検証を再実行する |
 | perf | 描画と動的サイトの上限に対して計測する |
 
