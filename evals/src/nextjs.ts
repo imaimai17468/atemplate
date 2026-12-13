@@ -287,6 +287,8 @@ async function runOne(task: string, condition: NextCondition, trial: number, mod
   writeFileSync(path.join(out, `${name}.jsonl`), result.stdout);
   const { text, cost } = transcriptText(result.stdout);
   const graded = await grade(task, dir, text);
+  // 作業場所は確かめるために残すが、作り直せる node_modules と .next は消す。消さないと 1 回ごとにディスクが埋まっていく。
+  for (const name of ['node_modules', '.next']) rmSync(path.join(dir, name), { recursive: true, force: true });
   writeFileSync(path.join(out, `${name}.workspace`), `${dir}\n`);
   console.error(`[nextjs] ${task} ${condition} #${trial}: ${graded.pass ? 'pass' : 'fail'} ${graded.failed.join(' / ')}`);
   return { task, condition, trial, pass: graded.pass, failed: graded.failed, total: graded.total, exit: result.code, seconds, ...(cost === undefined ? {} : { cost }) };

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { bindingsIn, gradingPort, median, peeks, removeDoctor, rebind, removePlaybooks, sessionDir, settleBase, overBudget, safeGrade, stats, stopLeftovers, usage, type Outcome } from '../src/run.ts';
+import { bindingsIn, discard, gradingPort, median, peeks, removeDoctor, rebind, removePlaybooks, restoreModules, sessionDir, settleBase, slim, overBudget, safeGrade, stats, stopLeftovers, usage, type Outcome } from '../src/run.ts';
 import type { TASKS } from '../src/tasks.ts';
 
 test('採点の途中で例外が出たら止めずに不合格にする', async () => {
@@ -31,6 +31,36 @@ test('作業場所で動いたままのプロセスを止める', async () => {
   assert.ok(stopLeftovers(app).includes(child.pid as number));
   await exited;
   assert.deepEqual(stopLeftovers(app), []);
+});
+
+test('採点の済んだ作業場所から node_modules と .next を消し、regrade の前に土台から戻す', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'slim-'));
+  const app = path.join(root, 'app');
+  const base = path.join(root, 'base');
+  for (const dir of [app, base]) {
+    mkdirSync(path.join(dir, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(path.join(dir, 'node_modules', 'pkg', 'index.js'), dir === base ? 'base' : 'app');
+  }
+  mkdirSync(path.join(app, '.next'));
+  writeFileSync(path.join(app, 'page.tsx'), 'kept');
+  slim(app);
+  assert.equal(existsSync(path.join(app, 'node_modules')), false);
+  assert.equal(existsSync(path.join(app, '.next')), false);
+  assert.equal(readFileSync(path.join(app, 'page.tsx'), 'utf8'), 'kept');
+  restoreModules(app, base);
+  assert.equal(readFileSync(path.join(app, 'node_modules', 'pkg', 'index.js'), 'utf8'), 'base');
+  // node_modules が残っている作業場所は上書きしない。
+  writeFileSync(path.join(app, 'node_modules', 'pkg', 'index.js'), 'own');
+  restoreModules(app, base);
+  assert.equal(readFileSync(path.join(app, 'node_modules', 'pkg', 'index.js'), 'utf8'), 'own');
+});
+
+test('使わない作業場所は、workspace が作った一時ディレクトリごと消す', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'dev-'));
+  const app = path.join(root, 'todo-app');
+  mkdirSync(app);
+  discard(app);
+  assert.equal(existsSync(root), false);
 });
 
 test('採点のポートは Next.js が予約済みとするポートを避ける', () => {
