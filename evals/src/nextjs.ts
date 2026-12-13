@@ -243,7 +243,7 @@ export default {
 };
 `;
 
-const CODEX = process.env.CODEX ?? '/Users/toshikiimai/.local/share/mise/installs/node/24/bin/codex';
+const CODEX = process.env.CODEX ?? '/Users/toshikiimai/.local/share/mise/installs/node/24.11.1/bin/codex';
 
 async function grade(task: string, dir: string, transcript: string): Promise<{ pass: boolean; failed: string[]; total: number }> {
   const evals = suite();
