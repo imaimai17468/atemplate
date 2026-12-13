@@ -6,11 +6,16 @@
  * - atemplate prepush: git の pre-push フックから実行する。push するコミットの tree に記録が無ければ失敗にする。
  *
  * 記録は tree sha で照合する。記録した内容と同じ内容のコミットだけが push できる。
+ *
+ * 全段が通った記録からの変更が文言だけなどと判定できたときは、ブラウザの検証と形式検証を省く（scope.ts）。
+ * 省いた段と理由は記録の skipped に残す。CI は省かずに全段を実行する。
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+
+import { decideScope, LIGHT_SKIPPED_CHECKS, type Scope } from './scope.ts';
 
 export const HOOKS_PATH = 'atemplate/hooks';
 
@@ -37,10 +42,23 @@ export function workingTree(app: string): string {
 
 const passedDir = (app: string): string => path.join(app, '.atemplate', 'passed');
 
-export function recordPassed(app: string, tree: string, steps: readonly string[]): string {
+export interface SkippedStep {
+  readonly step: string;
+  readonly reason: string;
+}
+
+export interface PassedDetails {
+  readonly mode?: Scope['mode'];
+  readonly base?: string | null;
+  readonly changed?: readonly string[];
+  readonly skipped?: readonly SkippedStep[];
+}
+
+export function recordPassed(app: string, tree: string, steps: readonly string[], details: PassedDetails = {}): string {
   mkdirSync(passedDir(app), { recursive: true });
   const file = path.join(passedDir(app), `${tree}.json`);
-  writeFileSync(file, `${JSON.stringify({ tree, at: new Date().toISOString(), steps }, null, 2)}\n`);
+  const record = { tree, at: new Date().toISOString(), steps, mode: details.mode ?? 'full', base: details.base ?? null, changed: details.changed ?? [], skipped: details.skipped ?? [] };
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
   return file;
 }
 
@@ -48,16 +66,55 @@ export function hasPassed(app: string, tree: string): boolean {
   return existsSync(path.join(passedDir(app), `${tree}.json`));
 }
 
-export const READY_STEPS: ReadonlyArray<{ readonly name: string; readonly command: string; readonly args: readonly string[] }> = [
+export interface ReadyStep {
+  readonly name: string;
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+export const READY_STEPS: readonly ReadyStep[] = [
   { name: 'pnpm check', command: 'pnpm', args: ['check'] },
   { name: 'pnpm build', command: 'pnpm', args: ['build'] },
   { name: 'atemplate verify', command: 'pnpm', args: ['-s', 'atemplate', 'verify'] },
   { name: 'atemplate verify formal', command: 'pnpm', args: ['-s', 'atemplate', 'verify', 'formal'] },
 ];
 
-export function ready(app: string): number {
+export interface ReadyPlan {
+  readonly steps: readonly ReadyStep[];
+  readonly skipped: readonly SkippedStep[];
+}
+
+/** 判定に合わせて実行する段と省く段を決める。port は atemplate verify が起動する reactive dev のポート。 */
+export function planReady(scope: Scope, port?: string): ReadyPlan {
+  const withPort = (step: ReadyStep): ReadyStep =>
+    port === undefined || !step.name.startsWith('atemplate verify') || step.name === 'atemplate verify formal' ? step : { ...step, args: [...step.args, '--port', port] };
+  if (scope.mode === 'full') return { steps: READY_STEPS.map(withPort), skipped: [] };
+  const skip = LIGHT_SKIPPED_CHECKS.join(',');
+  return {
+    steps: READY_STEPS.filter((step) => step.name !== 'atemplate verify formal').map((step) =>
+      step.name === 'atemplate verify' ? withPort({ name: `atemplate verify（${skip} を除く）`, command: step.command, args: [...step.args, '--skip', skip] }) : step,
+    ),
+    skipped: [...LIGHT_SKIPPED_CHECKS.map((name) => `atemplate verify ${name}`), 'atemplate verify formal'].map((step) => ({ step, reason: scope.reason })),
+  };
+}
+
+export interface ReadyOptions {
+  /** 判定せずにすべて実行する。 */
+  readonly full?: boolean;
+  readonly port?: string;
+}
+
+export function ready(app: string, options: ReadyOptions = {}): number {
   const before = workingTree(app);
-  for (const step of READY_STEPS) {
+  const scope = options.full === true ? { mode: 'full' as const, base: null, changed: [], reason: '--full が指定された' } : decideScope(app, before);
+  const plan = planReady(scope, options.port);
+  if (scope.mode === 'light') {
+    console.error(`[atemplate ready] 軽い ready: ${scope.reason}`);
+    console.error(`[atemplate ready] 省く段: ${plan.skipped.map((each) => each.step).join(', ')}（CI ではすべて実行する。すべて実行するには --full）`);
+  } else {
+    console.error(`[atemplate ready] すべて実行する: ${scope.reason}`);
+  }
+  for (const step of plan.steps) {
     console.error(`[atemplate ready] ${step.name}`);
     const result = spawnSync(step.command, [...step.args], { cwd: app, stdio: 'inherit' });
     if (result.status !== 0) {
@@ -70,8 +127,14 @@ export function ready(app: string): number {
     console.error('FAIL atemplate ready: 実行中に作業ツリーが変わった。変更を確認してから再実行する。');
     return 1;
   }
-  const file = recordPassed(app, after, READY_STEPS.map((step) => step.name));
-  console.log(`ok   atemplate ready: すべての検証が通った（記録: ${path.relative(app, file)}）。この内容のコミットを push できる。`);
+  const file = recordPassed(
+    app,
+    after,
+    plan.steps.map((step) => step.name),
+    { mode: scope.mode, base: scope.base, changed: scope.changed, skipped: plan.skipped },
+  );
+  const skipped = plan.skipped.length === 0 ? 'すべての検証が通った' : `省いた段（${plan.skipped.map((each) => each.step).join(', ')}）を除く検証が通った`;
+  console.log(`ok   atemplate ready: ${skipped}（記録: ${path.relative(app, file)}）。この内容のコミットを push できる。`);
   return 0;
 }
 
