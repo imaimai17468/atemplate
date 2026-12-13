@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { checkPrePush, recordPassed, workingTree } from '../src/gate.ts';
+import { checkPrePush, hasPassed, ready, recordPassed, workingTree } from '../src/gate.ts';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { cwd, encoding: 'utf8' }).trim();
@@ -50,4 +50,71 @@ test('記録の後に作業ツリーを変えてコミットすると失敗に�
 test('ブランチの削除の push は対象外', () => {
   const dir = app();
   assert.equal(checkPrePush(dir, `(delete) ${'0'.repeat(40)} refs/heads/old ${'1'.repeat(40)}\n`).ok, true);
+});
+
+const quiet = <T>(run: () => T): T => {
+  const { log, error } = console;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    return run();
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+};
+
+/** ready の段を差し替えて実行する。compile は .reactive/ を書き直す処理、step は各段で作業ツリーに加える変更。 */
+function runReady(dir: string, compile: () => void, step: (name: string) => void): number {
+  return quiet(() =>
+    ready(dir, {
+      full: true,
+      writeGenerated: compile,
+      runStep: (_app, each) => {
+        step(each.name);
+        return 0;
+      },
+    }),
+  );
+}
+
+test('ready は記録の前に .reactive/ を書き直すので、ソースを変えた後の 1 回目で記録できる', () => {
+  const dir = app();
+  writeFileSync(path.join(dir, 'a.ts'), 'source changed\n');
+  // コンパイラはソースから決まる生成物を書く。ビルドは同じ内容を書くので作業ツリーは変わらない。
+  const generate = (): void => {
+    mkdirSync(path.join(dir, '.reactive'), { recursive: true });
+    writeFileSync(path.join(dir, '.reactive', 'authority.mts'), 'export const buildId = "b_2";\n');
+  };
+  const status = runReady(dir, generate, (name) => {
+    if (name === 'pnpm build') generate();
+  });
+  assert.equal(status, 0);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'source and generated');
+  assert.equal(checkPrePush(dir, input(dir)).ok, true);
+});
+
+test('ready の実行中にソースが変わったら記録しない', () => {
+  const dir = app();
+  const status = runReady(dir, () => {}, (name) => {
+    if (name === 'pnpm check') writeFileSync(path.join(dir, 'a.ts'), 'changed by a step\n');
+  });
+  assert.equal(status, 1);
+  assert.equal(hasPassed(dir, workingTree(dir)), false);
+});
+
+test('ready の実行中に .reactive/ がコンパイラと違う内容に変わったら記録しない', () => {
+  const dir = app();
+  const status = runReady(
+    dir,
+    () => {
+      mkdirSync(path.join(dir, '.reactive'), { recursive: true });
+      writeFileSync(path.join(dir, '.reactive', 'authority.mts'), 'export const buildId = "b_1";\n');
+    },
+    (name) => {
+      if (name === 'pnpm build') writeFileSync(path.join(dir, '.reactive', 'authority.mts'), 'export const buildId = "b_other";\n');
+    },
+  );
+  assert.equal(status, 1);
 });

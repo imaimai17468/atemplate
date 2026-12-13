@@ -11,9 +11,11 @@
  * 省いた段と理由は記録の skipped に残す。CI は省かずに全段を実行する。
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+
+import { appDir, compilerOptions } from '@atemplate/verify';
 
 import { decideScope, LIGHT_SKIPPED_CHECKS, type Scope } from './scope.ts';
 
@@ -102,10 +104,49 @@ export interface ReadyOptions {
   /** 判定せずにすべて実行する。 */
   readonly full?: boolean;
   readonly port?: string;
+  /** テスト用。段の実行と生成物の書き出しを差し替える。 */
+  readonly runStep?: (app: string, step: ReadyStep) => number | null;
+  readonly writeGenerated?: (app: string) => void;
+}
+
+const spawnStep = (app: string, step: ReadyStep): number | null => spawnSync(step.command, [...step.args], { cwd: app, stdio: 'inherit' }).status;
+
+/**
+ * ビルドと reactive dev が作業ツリーに書くものを、作業ツリーを記録する前に書いておく。
+ * 書かないと、ソースを変えた後や作ったばかりのアプリの最初の ready が「作業ツリーが変わった」で止まり、2 回目で通る。
+ *
+ * - reactive-state のコンパイラの出力（.reactive/ と生成ルート）。コミットする生成物で、ビルド ID はソースと出力から決まる。
+ *   ビルドも同じものを書くので、先に書いておけばビルドで変わらない。拒否があれば書かずに失敗するので、後の段に任せる。
+ * - Next.js が AGENTS.md に書く段。next dev はエージェントから動かしたときだけ書く。同じ関数を同じ環境変数で呼ぶ。
+ */
+export function writeGenerated(app: string): void {
+  const cli = path.join(app, 'node_modules', '@arkorlab', 'reactive-state', 'src', 'compiler', 'cli.ts');
+  if (existsSync(cli)) {
+    spawnSync(process.execPath, [cli, 'src', '--out', '.reactive', '--app', appDir(app), ...compilerOptions(app)], { cwd: app, stdio: 'ignore' });
+  }
+  const info = path.join(app, 'node_modules', 'next', 'dist', 'server', 'lib', 'app-info-log.js');
+  if (existsSync(info)) {
+    const config = ['next.config.ts', 'next.config.mts', 'next.config.mjs', 'next.config.js']
+      .map((name) => path.join(app, name))
+      .filter((file) => existsSync(file))
+      .map((file) => readFileSync(file, 'utf8'))
+      .join('\n');
+    const enabled = !/agentRules\s*:\s*false/.test(config);
+    const script = `require(${JSON.stringify(info)}).syncAgentRulesForDev(process.cwd(), ${enabled}).catch(() => {})`;
+    spawnSync(process.execPath, ['-e', script], { cwd: app, stdio: 'ignore' });
+  }
+}
+
+/** 2 つの tree の間で変わったファイル。 */
+function changedBetween(app: string, before: string, after: string): string[] {
+  return git(app, ['diff', '--name-only', '--no-renames', before, after]).split('\n').filter((line) => line !== '');
 }
 
 export function ready(app: string, options: ReadyOptions = {}): number {
+  const head = workingTree(app);
+  (options.writeGenerated ?? writeGenerated)(app);
   const before = workingTree(app);
+  const regenerated = changedBetween(app, head, before);
   const scope = options.full === true ? { mode: 'full' as const, base: null, changed: [], reason: '--full が指定された' } : decideScope(app, before);
   const plan = planReady(scope, options.port);
   if (scope.mode === 'light') {
@@ -116,15 +157,15 @@ export function ready(app: string, options: ReadyOptions = {}): number {
   }
   for (const step of plan.steps) {
     console.error(`[atemplate ready] ${step.name}`);
-    const result = spawnSync(step.command, [...step.args], { cwd: app, stdio: 'inherit' });
-    if (result.status !== 0) {
-      console.error(`FAIL atemplate ready: ${step.name} が終了コード ${result.status ?? 'なし'} で終了した。修正してから再実行する。`);
+    const status = (options.runStep ?? spawnStep)(app, step);
+    if (status !== 0) {
+      console.error(`FAIL atemplate ready: ${step.name} が終了コード ${status ?? 'なし'} で終了した。修正してから再実行する。`);
       return 1;
     }
   }
   const after = workingTree(app);
   if (after !== before) {
-    console.error('FAIL atemplate ready: 実行中に作業ツリーが変わった。変更を確認してから再実行する。');
+    console.error(`FAIL atemplate ready: 実行中に作業ツリーが変わった（${changedBetween(app, before, after).join(', ')}）。変更を確認してから再実行する。`);
     return 1;
   }
   const file = recordPassed(
@@ -135,6 +176,7 @@ export function ready(app: string, options: ReadyOptions = {}): number {
   );
   const skipped = plan.skipped.length === 0 ? 'すべての検証が通った' : `省いた段（${plan.skipped.map((each) => each.step).join(', ')}）を除く検証が通った`;
   console.log(`ok   atemplate ready: ${skipped}（記録: ${path.relative(app, file)}）。この内容のコミットを push できる。`);
+  if (regenerated.length > 0) console.log(`     ビルドと reactive dev が書く生成物を書いた（${regenerated.slice(0, 3).join(', ')}${regenerated.length > 3 ? ` ほか ${regenerated.length - 3} 件` : ''}）。ソースと一緒にコミットする。`);
   return 0;
 }
 
