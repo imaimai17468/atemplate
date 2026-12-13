@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { checkBody, checkPush, guidanceHash, markBlock, record, touchesGuidance } from './guidance-gate.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { cwd, encoding: 'utf8' }).trim();
@@ -17,7 +28,7 @@ function write(dir: string, file: string, text: string): void {
 }
 
 function repo(): { dir: string; base: string } {
-  const dir = mkdtempSync(path.join(tmpdir(), 'gate-'));
+  const dir = temporary('gate-');
   git(dir, 'init', '-q', '-b', 'main');
   write(dir, 'AGENTS.md', 'a\n');
   write(dir, 'skills/x/SKILL.md', 'x\n');
@@ -52,7 +63,7 @@ test('ハッシュは対象のファイルの内容だけで決まる', () => {
 
 test('測定の結果が無ければ push を止め、合格の結果があれば通す', () => {
   const { dir, base } = repo();
-  const cache = mkdtempSync(path.join(tmpdir(), 'gate-cache-'));
+  const cache = temporary('gate-cache-');
   const head = commit(dir, 'skills/x/SKILL.md', 'changed\n');
   const blocked = checkPush(dir, base, head, cache);
   assert.equal(blocked.ok, false);
@@ -65,12 +76,12 @@ test('測定の結果が無ければ push を止め、合格の結果があれ�
   assert.ok(passed.message.includes(markBlock(guidanceHash(dir, head))));
   record(cache, guidanceHash(dir, head), { verdict: 'unmeasured', summary: '' });
   assert.ok(checkPush(dir, base, head, cache).message.includes('verdict=unmeasured'));
-  assert.equal(checkPush(dir, base, commit(dir, 'src/a.ts', 'c\n'), mkdtempSync(path.join(tmpdir(), 'gate-cache-'))).ok, false);
+  assert.equal(checkPush(dir, base, commit(dir, 'src/a.ts', 'c\n'), temporary('gate-cache-')).ok, false);
 });
 
 test('文に触れない push は結果が無くても通す', () => {
   const { dir, base } = repo();
-  const cache = mkdtempSync(path.join(tmpdir(), 'gate-cache-'));
+  const cache = temporary('gate-cache-');
   assert.equal(checkPush(dir, base, commit(dir, 'src/a.ts', 'b\n'), cache).ok, true);
 });
 

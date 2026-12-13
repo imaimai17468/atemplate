@@ -10,7 +10,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -19,6 +19,8 @@ const REPO = 'imaimai17468/atemplate';
 export interface TemplateSource {
   readonly ref: string;
   readonly dir: string;
+  /** 雛形を取り出した一時ディレクトリ。upgrade の終わりに消す。 */
+  readonly work?: string;
 }
 
 export type FileResult = 'unchanged' | 'updated' | 'merged' | 'conflict' | 'added' | 'kept';
@@ -32,16 +34,21 @@ export interface UpgradeReport {
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
-async function download(ref: string): Promise<string> {
+async function download(ref: string): Promise<TemplateSource> {
   const response = await fetch(`https://codeload.github.com/${REPO}/tar.gz/${ref}`);
   if (!response.ok) throw new Error(`${REPO}@${ref} を取れなかった: HTTP ${response.status}`);
   const work = mkdtempSync(path.join(tmpdir(), 'atemplate-upgrade-'));
-  const file = path.join(work, 'atemplate.tar.gz');
-  writeFileSync(file, Buffer.from(await response.arrayBuffer()));
-  execFileSync('tar', ['-xzf', file, '-C', work]);
-  const top = readdirSync(work).find((name) => name !== 'atemplate.tar.gz');
-  if (top === undefined) throw new Error(`${REPO}@${ref} が空だった`);
-  return path.join(work, top);
+  try {
+    const file = path.join(work, 'atemplate.tar.gz');
+    writeFileSync(file, Buffer.from(await response.arrayBuffer()));
+    execFileSync('tar', ['-xzf', file, '-C', work]);
+    const top = readdirSync(work).find((name) => name !== 'atemplate.tar.gz');
+    if (top === undefined) throw new Error(`${REPO}@${ref} が空だった`);
+    return { ref, dir: path.join(work, top, 'template'), work };
+  } catch (error) {
+    rmSync(work, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 export async function resolveRef(ref: string): Promise<string> {
@@ -58,15 +65,19 @@ export async function templateAt(ref: string, local?: string): Promise<TemplateS
   if (local !== undefined) {
     const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: local, encoding: 'utf8' }).trim();
     if (ref === head || ref === 'local') return { ref: head, dir: path.join(local, 'template') };
-    const work = mkdtempSync(path.join(tmpdir(), 'atemplate-upgrade-base-'));
     const archive = spawnSync('git', ['archive', '--format=tar', ref, 'template'], { cwd: local, maxBuffer: 256 * 1024 * 1024 });
     if (archive.status !== 0) throw new Error(`${local} に ${ref} が無い`);
-    writeFileSync(path.join(work, 't.tar'), archive.stdout);
-    execFileSync('tar', ['-xf', path.join(work, 't.tar'), '-C', work]);
-    return { ref, dir: path.join(work, 'template') };
+    const work = mkdtempSync(path.join(tmpdir(), 'atemplate-upgrade-base-'));
+    try {
+      writeFileSync(path.join(work, 't.tar'), archive.stdout);
+      execFileSync('tar', ['-xf', path.join(work, 't.tar'), '-C', work]);
+    } catch (error) {
+      rmSync(work, { recursive: true, force: true });
+      throw error;
+    }
+    return { ref, dir: path.join(work, 'template'), work };
   }
-  const resolved = await resolveRef(ref);
-  return { ref: resolved, dir: path.join(await download(resolved), 'template') };
+  return download(await resolveRef(ref));
 }
 
 /** 雛形のファイルを、create-atemplate がアプリに書いたときの形にする。 */
@@ -87,13 +98,17 @@ function readTemplate(source: TemplateSource, file: string): string | null {
 
 function merge(ours: string, base: string, theirs: string): { text: string; conflict: boolean } {
   const work = mkdtempSync(path.join(tmpdir(), 'atemplate-merge-'));
-  const files = ['ours', 'base', 'theirs'].map((name) => path.join(work, name));
-  writeFileSync(files[0] as string, ours);
-  writeFileSync(files[1] as string, base);
-  writeFileSync(files[2] as string, theirs);
-  const result = spawnSync('git', ['merge-file', '-p', '-L', 'アプリ', '-L', '前のテンプレート', '-L', '新しいテンプレート', ...files], { encoding: 'utf8' });
-  if (result.status === null || result.status < 0) throw new Error(`git merge-file が動かなかった: ${result.stderr}`);
-  return { text: result.stdout, conflict: result.status > 0 };
+  try {
+    const files = ['ours', 'base', 'theirs'].map((name) => path.join(work, name));
+    writeFileSync(files[0] as string, ours);
+    writeFileSync(files[1] as string, base);
+    writeFileSync(files[2] as string, theirs);
+    const result = spawnSync('git', ['merge-file', '-p', '-L', 'アプリ', '-L', '前のテンプレート', '-L', '新しいテンプレート', ...files], { encoding: 'utf8' });
+    if (result.status === null || result.status < 0) throw new Error(`git merge-file が動かなかった: ${result.stderr}`);
+    return { text: result.stdout, conflict: result.status > 0 };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 }
 
 export function upgradeFile(app: string, file: string, base: string | null, theirs: string): FileResult {
@@ -156,7 +171,19 @@ export async function upgrade(options: UpgradeOptions): Promise<UpgradeReport> {
   if (!existsSync(manifestFile)) throw new Error(`${manifestFile} が無い。create-atemplate で生成したアプリで実行する。`);
   const manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) as { atemplateRef: string; files: Record<string, string> };
   const base = await templateAt(manifest.atemplateRef, options.local);
-  const theirs = await templateAt(options.to, options.local);
+  try {
+    const theirs = await templateAt(options.to, options.local);
+    try {
+      return upgradeFrom(app, manifestFile, base, theirs);
+    } finally {
+      if (theirs.work !== undefined) rmSync(theirs.work, { recursive: true, force: true });
+    }
+  } finally {
+    if (base.work !== undefined) rmSync(base.work, { recursive: true, force: true });
+  }
+}
+
+function upgradeFrom(app: string, manifestFile: string, base: TemplateSource, theirs: TemplateSource): UpgradeReport {
   const managed = (JSON.parse(readFileSync(path.join(theirs.dir, 'atemplate', 'managed.json'), 'utf8')) as { files: string[] }).files;
 
   const files: Array<UpgradeReport['files'][number]> = [];

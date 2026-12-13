@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { SUPPORT } from '@atemplate/verify';
 
 import { doctor, failed, type DoctorReport } from '../src/doctor.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 function write(file: string, content: unknown): void {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -19,7 +30,7 @@ interface Fixture {
 }
 
 function fixture(packages: Record<string, string>, extra: (app: string, home: string) => void = () => {}): Fixture {
-  const root = mkdtempSync(path.join(tmpdir(), 'atemplate-doctor-'));
+  const root = temporary('atemplate-doctor-');
   const app = path.join(root, 'app');
   const home = path.join(root, 'home');
   write(path.join(app, 'package.json'), { name: 'app', scripts: { dev: 'reactive dev' } });
@@ -117,7 +128,7 @@ test('Upwind 0.5.0 はタグのドキュメントを読む', () => {
 });
 
 test('pstack が無ければ失敗にしてインストール方法を出力する', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'atemplate-doctor-'));
+  const root = temporary('atemplate-doctor-');
   const { app } = fixture(GOOD);
   const report = doctor({ app, home: root, nodeVersion: '24.15.0' });
   const check = report.checks.find((each) => each.id === 'pstack');
@@ -126,7 +137,7 @@ test('pstack が無ければ失敗にしてインストール方法を出力す�
 });
 
 test('package.json の無いディレクトリでは失敗にする', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'atemplate-doctor-'));
+  const root = temporary('atemplate-doctor-');
   const report = doctor({ app: root, home: root, nodeVersion: '24.15.0' });
   assert.equal(statusOf(report, 'package'), 'fail');
 });
@@ -159,7 +170,7 @@ function placePstack(app: string, dirs: readonly string[], ref = PSTACK_REF): vo
 }
 
 test('アプリに置いた pstack を見る。外に pstack が無くても通る', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'atemplate-doctor-'));
+  const root = temporary('atemplate-doctor-');
   const { app } = fixture(GOOD, (dir) => placePstack(dir, ['.claude/skills', '.agents/skills']));
   const report = doctor({ app, home: root, nodeVersion: '24.15.0' });
   assert.equal(statusOf(report, 'pstack'), 'ok');
@@ -168,7 +179,7 @@ test('アプリに置いた pstack を見る。外に pstack が無くても通�
 });
 
 test('アプリの pstack が stack.json の ref でなければ失敗にして pnpm install を勧める', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'atemplate-doctor-'));
+  const root = temporary('atemplate-doctor-');
   const { app } = fixture(GOOD, (dir) => {
     placePstack(dir, ['.claude/skills']);
     placePstack(dir, ['.agents/skills'], 'old');

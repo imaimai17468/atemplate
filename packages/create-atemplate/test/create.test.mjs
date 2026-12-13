@@ -2,15 +2,26 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { checkManagedList, copyTemplate } from '../index.mjs';
 import { SKILL_DIRS, contentHash, installSkills, readCatalogs, rewriteCatalog } from '../../../template/atemplate/bin/sync.mjs';
 
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made = [];
+function temporary(prefix) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..');
 
 test('テンプレートを生成し、ref と管理ファイルのハッシュを記録する', () => {
-  const dir = path.join(mkdtempSync(path.join(tmpdir(), 'create-atemplate-')), 'My App');
+  const dir = path.join(temporary('create-atemplate-'), 'My App');
   const manifest = copyTemplate(REPO, dir, 'abc123');
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'atemplate', 'stack.json'), 'utf8')).atemplate.ref, 'abc123');
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).name, 'my-app');
@@ -19,7 +30,7 @@ test('テンプレートを生成し、ref と管理ファイルのハッシュ�
 });
 
 test('空でないディレクトリには生成しない', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'create-atemplate-'));
+  const dir = temporary('create-atemplate-');
   writeFileSync(path.join(dir, 'x'), '');
   assert.throws(() => copyTemplate(REPO, dir, 'abc'), /空でない/);
 });
@@ -36,7 +47,7 @@ test('pnpm-workspace.yaml の catalog を読んでバージョンに書き換え
 });
 
 test('内容のハッシュはファイルの並びと内容で決まる', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'atemplate-hash-'));
+  const dir = temporary('atemplate-hash-');
   mkdirSync(path.join(dir, 'src'));
   writeFileSync(path.join(dir, 'src', 'a.ts'), 'a');
   const first = contentHash(dir);
@@ -54,7 +65,7 @@ test('テンプレートの形式検証の期待は formal/ のものと同じ',
 });
 
 function pstackSource() {
-  const dir = mkdtempSync(path.join(tmpdir(), 'atemplate-pstack-'));
+  const dir = temporary('atemplate-pstack-');
   for (const name of ['poteto-mode', 'tdd']) {
     mkdirSync(path.join(dir, name), { recursive: true });
     writeFileSync(path.join(dir, name, 'SKILL.md'), `---\nname: ${name}\n---\n`);
@@ -67,7 +78,7 @@ function pstackSource() {
 
 test('pstack のスキルを Claude Code と Codex の配置先に配置し、Git の管理対象外にする', () => {
   const source = pstackSource();
-  const app = mkdtempSync(path.join(tmpdir(), 'atemplate-app-'));
+  const app = temporary('atemplate-app-');
   const skipped = installSkills(source, app, { source: 'pstack', ref: 'r1', version: '1.0.0' });
   assert.deepEqual(skipped, []);
   for (const dir of SKILL_DIRS) {
@@ -80,7 +91,7 @@ test('pstack のスキルを Claude Code と Codex の配置先に配置し、Gi
 
 test('利用者が置いた同じ名前のスキルには触れない', () => {
   const source = pstackSource();
-  const app = mkdtempSync(path.join(tmpdir(), 'atemplate-app-'));
+  const app = temporary('atemplate-app-');
   mkdirSync(path.join(app, '.claude', 'skills', 'tdd'), { recursive: true });
   writeFileSync(path.join(app, '.claude', 'skills', 'tdd', 'SKILL.md'), 'mine');
   const skipped = installSkills(source, app, { source: 'pstack', ref: 'r1', version: '1.0.0' });
@@ -91,7 +102,7 @@ test('利用者が置いた同じ名前のスキルには触れない', () => {
 
 test('ref が変わったら再配置し、上流で削除されたスキルを削除する', () => {
   const source = pstackSource();
-  const app = mkdtempSync(path.join(tmpdir(), 'atemplate-app-'));
+  const app = temporary('atemplate-app-');
   mkdirSync(path.join(app, '.claude', 'skills', 'mine'), { recursive: true });
   installSkills(source, app, { source: 'pstack', ref: 'r1', version: '1.0.0' });
   rmSync(path.join(source, 'tdd'), { recursive: true });
@@ -113,7 +124,7 @@ test('テンプレートの利用者所有でないファイルはすべて mana
 });
 
 test('managed.json の記載漏れと、存在しないファイルの記載を検出する', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'atemplate-managed-'));
+  const dir = temporary('atemplate-managed-');
   mkdirSync(path.join(dir, 'atemplate', 'rules'), { recursive: true });
   mkdirSync(path.join(dir, 'src'), { recursive: true });
   writeFileSync(path.join(dir, 'atemplate', 'managed.json'), JSON.stringify({ files: ['atemplate/rules/a.md', 'gone.config.ts'] }));

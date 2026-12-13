@@ -3,11 +3,22 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { COMMANDS, planAll } from '../src/commands.ts';
 import { planReady, recordPassed, workingTree } from '../src/gate.ts';
 import { decideScope, skeleton, textOnlyDiff } from '../src/scope.ts';
+
+/** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
+const made: string[] = [];
+function temporary(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { cwd, encoding: 'utf8' }).trim();
@@ -29,7 +40,7 @@ function write(dir: string, file: string, content: string): void {
 
 /** 全段が通った記録を持つアプリ。 */
 function app(options: { record?: 'full' | 'light' | 'none' } = {}): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'atemplate-scope-'));
+  const dir = temporary('atemplate-scope-');
   git(dir, 'init', '-q');
   write(dir, '.gitignore', '/.atemplate/passed/\n');
   write(dir, '.atemplate/verify.json', `${JSON.stringify(VERIFY, null, 2)}\n`);

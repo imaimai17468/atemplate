@@ -5,7 +5,7 @@
 //   node index.mjs <dir> [--ref <atemplate の ref>] [--local <atemplate のリポジトリ>] [--skip-install] [--no-git]
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -141,7 +141,12 @@ async function main(argv) {
     log(`atemplate ${ref.slice(0, 12)} を取得する`);
     source = await downloadRepo(ref);
   }
-  copyTemplate(source, dir, ref);
+  try {
+    copyTemplate(source, dir, ref);
+  } finally {
+    // 取ってきたリポジトリは写した後は使わない。--local のときは利用者のリポジトリなので消さない。
+    if (values.local === undefined) rmSync(path.dirname(source), { recursive: true, force: true });
+  }
   log(`${dir} に生成した（atemplate ${ref.slice(0, 12)}）`);
 
   if (values['skip-install'] !== true) {
