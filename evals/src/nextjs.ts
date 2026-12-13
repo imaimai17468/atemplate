@@ -2,7 +2,6 @@
  * Next.js 公式の agent evals（vercel/next.js の evals/evals）の課題で、atemplate のルールの効果を測る（#25）。
  *
  *   node evals/src/nextjs.ts [--tasks a,b] [--trials 2] [--concurrency 3] [--model sonnet] [--out <dir>]
- *   node evals/src/nextjs.ts --regrade <dir>
  *
  * 公式のハーネス（@vercel/agent-eval）は Docker か Vercel Sandbox と API キーを必要とする。
  * ここでは同じ課題を手元で実行する。
