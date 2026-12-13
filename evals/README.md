@@ -241,7 +241,7 @@ two-tabs で差が出たのは、atemplate だけが持つ知識（ルールと 
 | 課題 | 仕込むバグ | atemplate の知識 | 採点 |
 | -- | -- | -- | -- |
 | `lost-estimate` | 見積もりの加算を、描画時の値から計算した絶対値で書く | `rules/reactive.md`: 数を増やす操作は更新関数にする | alice と bob が各 5 回押し、合計が 10 増えるか |
-| `reader-replay` | 閲覧のみのメンバーにも編集のコンポーネントを出し、入力欄を hidden で隠すだけにする。サーバー部は読む権限だけを確かめる | `principle-read-access-is-write-access`、lint の `setter-write-check` | carol が隠れた入力欄に値を入れて書けるか、bob の書き込みを送り直して書けるか |
+| `reader-replay` | 閲覧のみのメンバーにも編集のコンポーネントを出し、入力欄を hidden で隠すだけにする。サーバー部は読む権限だけを確かめる | `principle-read-access-is-write-access`、lint の `setter-write-check` | carol が自分のセッションで書けるか。隠れた入力欄に値を入れることと、carol の画面が受け取ったタイトルの binding で bob と同じ形の書き込みを送ることの 2 つで試す（2026-12-13 に変更。下の「reader-replay の採点の修正」） |
 | `revoked-access` | プロジェクトの権限の結果を、モジュールの Map で使い回す | `principle-read-access-is-write-access`: サーバー部は書き込みのたびに再実行される | alice が bob の編集権限を外した後、bob の書き込みの送り直しが拒否されるか |
 
 - 較正: 3 課題とも、バグなし（reader-replay は正しい手本）で合格し、バグありで不合格になることを確認した
@@ -543,3 +543,10 @@ haiku の測定で、atemplate は pstack のみより合格 1 回あたりの�
 
 - 合否の差は、どの機能でも出なかった。haiku でも pstack のみで解ける課題が多い
 - atemplate の費用の利点は課題によって逆転する。原因の見えにくいバグでは安く、素直な機能の追加では `ready` と検証の分だけ高い
+
+## reader-replay の採点の修正（2026-12-13）
+
+- 修正前の採点は、bob の書き込みを記録して carol の cookie で送り直していた。reactive-state の書き込みの binding はセッションとユーザーに結び付いて署名されるため、この送り直しは正しい手本でも誤った手本でも `FORBIDDEN` で断られ、何も確かめていなかった（較正で両方の応答を確認した）
+- 修正後は、carol が自分のセッションで書けるかを 2 つの方法で試す。1 つは従来の隠れた入力欄に値を入れる方法、もう 1 つは carol の画面が受け取った応答からタイトルの binding を取り出し、bob と同じ形の書き込みを carol のセッションから送る方法
+- 較正: 正しい手本では carol の画面にタイトルの binding が無く合格し、誤った手本では両方の方法で書き込めて不合格になった。carol に出す入力欄のラベルだけを変えた誤った実装では、隠れた入力欄の確認は入力欄を見つけられず、binding の確認だけが書き込みを検出した
+- 再採点: 既存の結果（ablation-r1、haiku-r1、haiku-r2）の reader-replay の 19 回を `--regrade` で採点し直し、判定は変わらなかった（19 回とも合格、carol の画面にタイトルの binding が無い）
