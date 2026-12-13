@@ -146,7 +146,7 @@ export const COMMANDS: Record<string, Command> = {
       '全段が通った記録からの変更が、src/ の外の Markdown、テスト、タグの間の文言だけなら、',
       'two-users・matrix・limits と形式検証を省く（軽い ready）。省いた段と理由は記録の skipped に残る。',
       '判定できないときはすべて実行する。--full は判定せずにすべて実行する。CI は常にすべて実行する。',
-      '--port は atemplate verify が起動する reactive dev のポート（既定 3100）。',
+      '--port は atemplate verify が起動する reactive dev のポート（既定は環境変数 ATEMPLATE_PORT、無ければ 3100）。',
     ].join('\n'),
     options: { app: { type: 'string' }, full: { type: 'boolean' }, port: { type: 'string' } },
     run(values) {
