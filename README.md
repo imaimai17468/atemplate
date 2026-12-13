@@ -21,10 +21,10 @@ reactive-state のアプリでは、テストに合格しても、別のタブ�
    | ハーネス | インストール方法 |
    | -- | -- |
    | Claude Code | `/plugin marketplace add imaimai17468/atemplate` → `/plugin install atemplate@atemplate` |
-   | Cursor | このリポジトリをプラグインとして追加（`.cursor-plugin/plugin.json`） |
+   | Cursor | `git clone https://github.com/imaimai17468/atemplate.git ~/.cursor/plugins/local/atemplate` → コマンドパレットの **Developer: Reload Window**（シンボリックリンクは読み込まれません） |
    | Codex ほか | `npx skills add imaimai17468/atemplate` |
 
-3. アプリケーションのディレクトリで、エージェントに `/atemplate-mode` を付けて作業を依頼します（Claude Code では `/atemplate:atemplate-mode`）。
+3. アプリケーションのディレクトリで、エージェントに `/atemplate-mode` を付けて作業を依頼します（Claude Code では `/atemplate:atemplate-mode`、Codex では `$atemplate-mode`）。
 
 ## 作業の流れ
 
