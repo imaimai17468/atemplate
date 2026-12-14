@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import { chromium } from 'playwright-core';
 
 import { parseConfig, type VerifyConfig } from '../src/config.ts';
+import { runMatrix, type ComponentResult } from '../src/matrix.ts';
 import { runTwoUsers, type ScenarioResult } from '../src/two-users.ts';
 import { startRevokeApp, type Bug } from './revoke-app.ts';
 
@@ -94,4 +95,52 @@ test('取り消した後も開いたタブに値が届くアプリで落ちる',
   const result = await run('leak-after-revoke', 'denied');
   assert.equal(result.ok, false);
   assert.deepEqual(failed(result), ['bob タブ1 に届かない', 'bob タブ2 に届かない', 'bob の応答に届かない']);
+});
+
+test('元の値に戻す書き込みが保存されないアプリで、two-users が戻らなかったとして落ちる', { skip: browserMissing }, async () => {
+  const result = await run('lose-restore', 'denied');
+  assert.equal(result.restored, false);
+  assert.equal(result.ok, false);
+});
+
+function matrixConfig(): VerifyConfig {
+  return parseConfig(
+    {
+      users: USERS,
+      matrix: [
+        {
+          id: 'title',
+          path: '/doc',
+          read: { role: 'textbox', name: 'タイトル' },
+          write: { role: 'textbox', name: 'タイトル', action: 'fill', value: '{value}' },
+          expect: { alice: 'write', bob: 'write', carol: 'none' },
+          timeoutMs: 4_000,
+        },
+      ],
+    },
+    '/app/.atemplate/verify.json',
+  );
+}
+
+async function runMatrixOn(bug: Bug): Promise<ComponentResult> {
+  const app = await startRevokeApp(bug);
+  try {
+    const [result] = await runMatrix(matrixConfig(), app.url, out);
+    assert.ok(result !== undefined);
+    return result;
+  } finally {
+    await app.close();
+  }
+}
+
+test('正しいアプリでは、matrix が書いた値を元に戻したと確かめる', { skip: browserMissing }, async () => {
+  const result = await runMatrixOn('none');
+  assert.equal(result.restored, true);
+  assert.equal(result.ok, true);
+});
+
+test('元の値に戻す書き込みが保存されないアプリで、matrix が戻らなかったとして落ちる', { skip: browserMissing }, async () => {
+  const result = await runMatrixOn('lose-restore');
+  assert.equal(result.restored, false);
+  assert.equal(result.ok, false);
 });

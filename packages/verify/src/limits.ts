@@ -12,7 +12,7 @@ import type { Page, Request } from 'playwright-core';
 
 import { databaseFile } from './refusals.ts';
 import { freshOperation } from './replay.ts';
-import { evidence, locate, openBrowser, openUser, waitShows } from './browser.ts';
+import { evidence, locate, openBrowser, openUser, waitShows, waitStored } from './browser.ts';
 import type { VerifyConfig, WriteStep } from './config.ts';
 
 /** reactive-state の text の上限（MAX_TEXT_LENGTH）。 */
@@ -225,12 +225,12 @@ export async function runLimits(config: VerifyConfig, app: string, baseURL: stri
       }
       await proof.snapshot(page, 'after');
       await locate(page, spec.write).fill(original);
-      const restored = await waitShows(page, original.slice(0, 40), 10_000);
+      const restored = await waitStored(session.context, spec.path, spec.write, original, 10_000);
       const result: LimitResult = {
         id: spec.id,
         field: spec.field,
         maxLength: field.maxLength,
-        ok: cases.every((each) => each.ok),
+        ok: cases.every((each) => each.ok) && restored,
         cases,
         restored,
         evidence: proof.dir,

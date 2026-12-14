@@ -8,7 +8,7 @@ import path from 'node:path';
 
 import type { Page } from 'playwright-core';
 
-import { act, evidence, locate, openBrowser, openUser, perform, shows, waitShows, type Evidence, type UserSession } from './browser.ts';
+import { act, evidence, locate, openBrowser, openUser, perform, shows, waitShows, waitStored, type Evidence, type UserSession } from './browser.ts';
 import type { Revoke, TwoUsersScenario, VerifyConfig } from './config.ts';
 import { captureWrites, freshOperation, replayOutcome, type CapturedWrite } from './replay.ts';
 
@@ -346,9 +346,11 @@ export async function runTwoUsers(
       let restored = original === null;
       if (original !== null && firstWriter !== undefined) {
         await locate(firstWriter, scenario.write).fill(original);
-        restored = await waitShows(firstWriter, original, scenario.timeoutMs);
+        restored = await waitStored(firstWriter.context(), scenario.path, scenario.write, original, scenario.timeoutMs);
       }
       const ok =
+        restored &&
+        (revoked?.restored ?? true) &&
         rounds.every((each) => each.leaks.length === 0 && each.tabs.every((tab) => tab.ok)) &&
         (revoked === null || revoked.checks.every((check) => check.ok));
       const result: ScenarioResult = { id: scenario.id, ok, rounds, revoke: revoked, restored: restored && (revoked?.restored ?? true), evidence: proof.dir };

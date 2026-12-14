@@ -4,12 +4,13 @@
  *
  * - `write-after-revoke`: 書き込みの権限を、取り消す前の役割で判断する（取り消した後も書き込みが通る）。
  * - `leak-after-revoke`: 開いたタブへの配信を、タブを開いたときの役割で判断する（取り消した後も値が届く）。
+ * - `lose-restore`: 最初の値に戻す書き込みを、受け付けたと答えて保存しない（検証の書いた値がデータに残る）。
  */
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export type Level = 'none' | 'read' | 'write';
-export type Bug = 'none' | 'write-after-revoke' | 'leak-after-revoke';
+export type Bug = 'none' | 'write-after-revoke' | 'leak-after-revoke' | 'lose-restore';
 
 export interface RevokeApp {
   readonly url: string;
@@ -130,7 +131,7 @@ export async function startRevokeApp(bug: Bug): Promise<RevokeApp> {
           response.writeHead(403, { 'content-type': 'application/json' }).end('{"ok":false,"code":"FORBIDDEN"}');
           return;
         }
-        title = operation.value;
+        if (!(bug === 'lose-restore' && operation.value === 'はじめ')) title = operation.value;
         response.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
         return;
       }

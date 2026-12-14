@@ -14,7 +14,7 @@ const USERS = [
  * サインイン中の人の id を置く場所。セッションのクッキーは HttpOnly で読めず、
  * layout は静的な殻なのでサーバーでセッションを読まない。サインインの応答が通った id をブラウザに置いて読む。
  * セッションと同じ 1 日で期限が切れたものとして扱う。
- * 表示は最後に通ったサインインの記録なので、authority の再起動などでセッションが消えるとずれる。ずれたらサインインし直す。
+ * 表示は最後に通ったサインインの記録なので、authority の再起動などでセッションが消えるとずれる。ずれたら「入り直す」を押す。
  */
 const KEY = "atemplate-demo-user";
 const SESSION_MS = 24 * 60 * 60 * 1000;
@@ -79,7 +79,18 @@ export function DemoSignIn() {
       className="flex flex-wrap items-center gap-2 text-sm"
     >
       {current === undefined ? null : (
-        <p className="mr-2 font-semibold">{current.name} でサインイン中</p>
+        <>
+          <p className="font-semibold">{current.name} でサインイン中</p>
+          <button
+            type="button"
+            className="mr-2 rounded border px-2"
+            onClick={() => {
+              signIn(current.id);
+            }}
+          >
+            入り直す
+          </button>
+        </>
       )}
       {USERS.filter((user) => user !== current).map((user) => (
         <button

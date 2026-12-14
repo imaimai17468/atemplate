@@ -13,7 +13,7 @@ import path from 'node:path';
 import type { Browser, Page } from 'playwright-core';
 
 import { captureWrites, freshOperation, replayOutcome, type CapturedWrite } from './replay.ts';
-import { evidence, locate, nextChoice, openBrowser, openUser, perform, shows, waitShows, waitValue, type UserSession } from './browser.ts';
+import { evidence, locate, nextChoice, openBrowser, openUser, perform, shows, waitShows, waitStored, waitValue, type UserSession } from './browser.ts';
 import type { Level, MatrixComponent, VerifyConfig, WriteStep } from './config.ts';
 
 export interface Cell {
@@ -172,13 +172,10 @@ async function checkComponent(
   let restored = original === null;
   if (original !== null && observerPage !== null && component.write !== null) {
     await perform(observerPage, component.write, original);
-    restored =
-      component.write.action === 'select'
-        ? await waitValue(observerPage, component.write, original, component.timeoutMs)
-        : await waitShows(observerPage, original, component.timeoutMs);
+    restored = await waitStored(observerPage.context(), component.path, component.write, original, component.timeoutMs);
   }
   for (const each of sessions.values()) await each.context.close();
-  const result: ComponentResult = { id: component.id, ok: cells.every((cell) => cell.ok), cells, restored, evidence: proof.dir };
+  const result: ComponentResult = { id: component.id, ok: cells.every((cell) => cell.ok) && restored, cells, restored, evidence: proof.dir };
   proof.json('result.json', result);
   return result;
 }

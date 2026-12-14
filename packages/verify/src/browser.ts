@@ -183,6 +183,25 @@ export async function waitValue(page: Page, step: WriteStep, value: string, time
   return false;
 }
 
+/**
+ * 値がサーバーに保存されたかを、新しく開いたページの欄で確かめる。
+ * 書いた画面の欄は送る前から値を持つので確かめにならず、書き込みが届く前にコンテキストを閉じると、
+ * 元の値に戻したと報告したまま検証の書いた値がアプリのデータに残る。
+ */
+export async function waitStored(context: BrowserContext, url: string, step: WriteStep, value: string, timeoutMs: number): Promise<boolean> {
+  const until = Date.now() + timeoutMs;
+  do {
+    const page = await context.newPage();
+    try {
+      await page.goto(url, { waitUntil: 'networkidle', timeout: 180_000 });
+      if (await waitValue(page, step, value, 1_000)) return true;
+    } finally {
+      await page.close();
+    }
+  } while (Date.now() < until);
+  return false;
+}
+
 /** 画面に見えている文字と入力欄の値に token があるか。 */
 export async function shows(page: Page, token: string): Promise<boolean> {
   return page.evaluate((needle) => {
