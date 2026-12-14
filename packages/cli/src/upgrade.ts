@@ -36,6 +36,10 @@ const sha256 = (text: string): string => createHash('sha256').update(text).diges
 
 async function download(ref: string): Promise<TemplateSource> {
   const response = await fetch(`https://codeload.github.com/${REPO}/tar.gz/${ref}`);
+  if (response.status === 404) {
+    // create-atemplate --local で生成したアプリは、GitHub に push していないコミットを基準に持ちうる。
+    throw new Error(`${REPO}@${ref} が GitHub に無い: HTTP 404。--local で生成したアプリなら、このコミットを持つ atemplate のリポジトリを --local <dir> で指定する。`);
+  }
   if (!response.ok) throw new Error(`${REPO}@${ref} を取れなかった: HTTP ${response.status}`);
   const work = mkdtempSync(path.join(tmpdir(), 'atemplate-upgrade-'));
   try {

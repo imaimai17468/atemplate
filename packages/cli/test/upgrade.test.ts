@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 
-import { upgrade } from '../src/upgrade.ts';
+import { templateAt, upgrade } from '../src/upgrade.ts';
 
 /** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
 const made: string[] = [];
@@ -92,4 +92,14 @@ test('同じ行が変更されていれば競合としてマーカーを残す',
   const report = await upgrade({ app: target, to: v2, local: dir });
   assert.equal(report.files.find((each) => each.file === 'oxlint.config.ts')?.result, 'conflict');
   assert.match(readFileSync(path.join(target, 'oxlint.config.ts'), 'utf8'), /<<<<<<< アプリ[\s\S]*MINE[\s\S]*Y2[\s\S]*>>>>>>> 新しいテンプレート/);
+});
+
+test('基準のコミットが GitHub に無いときは、--local を指定するよう案内する', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response('Not Found', { status: 404 });
+  try {
+    await assert.rejects(templateAt('0'.repeat(40)), /HTTP 404。--local で生成したアプリなら.*--local <dir> で指定する/);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
