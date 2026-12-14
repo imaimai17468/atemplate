@@ -8,15 +8,22 @@ export default async function NewTodo({ projectId }: { projectId: string }) {
   await assertCanEditProject(user, projectId);
 
   return (
-    <form action={createTodo.bind(null, projectId)} className="flex gap-2">
-      <input
-        name="title"
-        aria-label="新しい Todo"
-        required
-        maxLength={200}
-        className="flex-1 rounded border px-2 py-1"
-      />
-      <button type="submit">足す</button>
+    <form
+      action={createTodo.bind(null, projectId)}
+      className="flex items-end gap-2"
+    >
+      <label className="flex-1 space-y-1">
+        <span className="block text-sm">新しい Todo</span>
+        <input
+          name="title"
+          required
+          maxLength={200}
+          className="w-full rounded border px-2 py-1"
+        />
+      </label>
+      <button type="submit" className="py-1">
+        足す
+      </button>
     </form>
   );
 }
