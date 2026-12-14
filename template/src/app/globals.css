@@ -1,1 +1,16 @@
 @import "tailwindcss";
+
+/* 押せるもの、選べるものを見て分かるようにする。ボタンと選択欄は枠、リンクは下線で、文字だけの要素と見分ける。 */
+@layer base {
+  button,
+  select {
+    border: 1px solid currentColor;
+    border-radius: 0.25rem;
+    padding-inline: 0.5rem;
+    cursor: pointer;
+  }
+  a {
+    text-decoration-line: underline;
+    text-underline-offset: 2px;
+  }
+}
