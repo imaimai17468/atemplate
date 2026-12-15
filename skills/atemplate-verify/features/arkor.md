@@ -22,7 +22,7 @@ Preconditions: アプリの依存関係がインストールされている。Up
 ## ローカル・本番の形・本番で同じ結果か
 
 - 画面の検証（`two-users` `matrix` `limits`）は `--url <base>` で launch していないインスタンスを対象にできます。本番の形で起動したインスタンスや本番の URL を渡し、ローカルと同じ結果になるかを比べます。
-- 本番の形は `next start` と reactive-state の Node の authority です。`upwind preview` と `upwind deploy` はこのスタックでは使えません。理由と起動の手順は ship のプレイブックにあります。
+- 本番は Arkor で、authority は Durable Object として動きます。配る前の本番の形での確認は、`next start` と reactive-state の Node の authority で行います。`upwind preview` と `upwind deploy` はこのスタックでは使えません。理由と手順は ship のプレイブックにあります。
 - 本番へのデプロイとロールバックは取り消しにくい操作です。オペレーターが手で行い、その後に `--url` で同じ検証を実行します。ロールバックの後にも実行し、前のバージョンの結果に戻ることを確認します。
 
 ## Gotchas
