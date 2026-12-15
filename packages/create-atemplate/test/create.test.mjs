@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 
 import { checkManagedList, copyTemplate } from '../index.mjs';
-import { SKILL_DIRS, contentHash, installSkills, readCatalogs, rewriteCatalog } from '../../../template/atemplate/bin/sync.mjs';
+import { SKILL_DIRS, contentHash, copyTree, installSkills, readCatalogs, rewriteCatalog } from '../../../template/atemplate/bin/sync.mjs';
 
 /** テストで作った一時ディレクトリ。テストが失敗しても、ファイルの終わりに消す。 */
 const made = [];
@@ -133,4 +133,20 @@ test('managed.json の記載漏れと、存在しないファイルの記載を�
   writeFileSync(path.join(dir, 'src', 'page.tsx'), '');
   writeFileSync(path.join(dir, 'package.json'), '{}');
   assert.deepEqual(checkManagedList(dir), { unlisted: ['atemplate/rules/b.md'], missing: ['gone.config.ts'] });
+});
+
+test('写す元が node_modules や test の下にあっても、除く名前は写す元からの相対パスで見る', () => {
+  // ビルド環境によっては一時ディレクトリが node_modules の下にある。そこから写しても中身を残す。
+  const from = path.join(temporary('sync-copy-'), 'node_modules', 'test', 'formal');
+  mkdirSync(path.join(from, 'models'), { recursive: true });
+  mkdirSync(path.join(from, 'node_modules', 'dep'), { recursive: true });
+  mkdirSync(path.join(from, 'test'), { recursive: true });
+  writeFileSync(path.join(from, 'models', 'A.tla'), 'a');
+  writeFileSync(path.join(from, 'node_modules', 'dep', 'index.js'), 'x');
+  writeFileSync(path.join(from, 'test', 'a.test.ts'), 't');
+  const to = path.join(temporary('sync-copy-to-'), 'formal');
+  copyTree(from, to, ['node_modules', 'test']);
+  assert.equal(readFileSync(path.join(to, 'models', 'A.tla'), 'utf8'), 'a');
+  assert.equal(existsSync(path.join(to, 'node_modules')), false);
+  assert.equal(existsSync(path.join(to, 'test')), false);
 });

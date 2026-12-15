@@ -202,20 +202,27 @@ async function prepareAtemplate(spec) {
   mkdirSync(path.dirname(cached), { recursive: true });
   const work = mkdtempSync(path.join(tmpdir(), 'atemplate-runtime-'));
   cpSync(path.join(source, 'packages'), path.join(work, 'packages'), { recursive: true });
-  cpSync(path.join(source, 'formal'), path.join(work, 'formal'), { recursive: true, filter: (file) => !file.split(path.sep).includes('node_modules') });
+  copyTree(path.join(source, 'formal'), path.join(work, 'formal'), ['node_modules']);
   rmSync(cached, { recursive: true, force: true });
   renameSync(work, cached);
   return cached;
 }
 
-const withoutTests = (file) => !file.split(path.sep).includes('node_modules') && !file.split(path.sep).includes('test');
+/**
+ * from の下を to に写し、skip に挙げた名前のディレクトリやファイルを除く。
+ * 名前は from からの相対パスで見る。絶対パスで見ると、一時ディレクトリや置き場所が
+ * node_modules や test の下にあるとき（ビルド環境によってはそうなる）、全体が除かれる。
+ */
+export function copyTree(from, to, skip) {
+  cpSync(from, to, { recursive: true, filter: (file) => !path.relative(from, file).split(path.sep).some((part) => skip.includes(part)) });
+}
 
-function place(from, to, marker, filter = withoutTests) {
+function place(from, to, marker, skip = ['node_modules', 'test']) {
   const markerFile = path.join(to, MARKER);
   if (existsSync(markerFile) && readFileSync(markerFile, 'utf8') === `${JSON.stringify(marker)}\n`) return false;
   rmSync(to, { recursive: true, force: true });
   mkdirSync(path.dirname(to), { recursive: true });
-  cpSync(from, to, { recursive: true, filter });
+  copyTree(from, to, skip);
   writeFileSync(markerFile, `${JSON.stringify(marker)}\n`);
   return true;
 }
@@ -234,7 +241,7 @@ async function main() {
     const pstack = await preparePstack(stack.pstack);
     const pstackHash = checkHash('pstack', stack.pstack, pstack);
     const vendored = path.join(VENDOR, 'pstack');
-    if (place(pstack, vendored, { ref: stack.pstack.ref, contentHash: pstackHash }, () => true)) {
+    if (place(pstack, vendored, { ref: stack.pstack.ref, contentHash: pstackHash }, [])) {
       log(`atemplate/vendor/pstack を ${stack.pstack.ref.slice(0, 12)} にした`);
     }
     const version = JSON.parse(readFileSync(path.join(vendored, 'plugin.json'), 'utf8')).version;
