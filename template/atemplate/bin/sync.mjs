@@ -233,7 +233,11 @@ async function main() {
 
   const reactiveState = await prepareReactiveState(stack.reactiveState);
   const hash = checkHash('reactive-state', stack.reactiveState, reactiveState);
-  if (place(reactiveState, path.join(VENDOR, 'reactive-state'), { ref: stack.reactiveState.ref, contentHash: hash })) {
+  // reactive-state の tsconfig.json は reactive-state のリポジトリの最上位の tsconfig.base.json を継承する。
+  // vendor には packages/reactive-state しか無いので、読むツール（Durable Object をバンドルする Upwind のアダプタなど）が失敗する。
+  // 実行には要らないので置かない。キャッシュと contentHash はそのままにする。
+  const reactiveStateSkip = ['node_modules', 'test', 'tsconfig.json'];
+  if (place(reactiveState, path.join(VENDOR, 'reactive-state'), { ref: stack.reactiveState.ref, contentHash: hash, skip: reactiveStateSkip }, reactiveStateSkip)) {
     log(`atemplate/vendor/reactive-state を ${stack.reactiveState.ref.slice(0, 12)} にした`);
   }
 
