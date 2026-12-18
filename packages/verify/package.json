@@ -11,7 +11,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "playwright-core": "1.65.2"
+    "playwright-core": "1.66.0"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
